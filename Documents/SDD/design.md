@@ -2,7 +2,7 @@
 
 ## 1. 组件关系
 
-CodeGraph 当前索引了 16 个文件（13 个 Go 源文件、3 个 IDE XML 文件），包含 203 个节点和 438 条关系。源码结构如下：
+CodeGraph 当前索引统计以 `codegraph status` 为准。源码结构如下：
 
 ```text
 main.go
@@ -12,7 +12,6 @@ main.go
 ├── cg/              consumer group 查询
 ├── logger/          日志
 └── prettyjson/      JSON 终端格式化
-test02/              独立的小型示例入口
 ```
 
 索引数据位于仓库根目录的 `.codegraph/`，可用 `codegraph status` 查看索引统计，用 `codegraph explore "<问题或符号>"` 查询实现与调用关系。
