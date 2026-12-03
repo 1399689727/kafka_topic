@@ -1,19 +1,18 @@
-// Package topic 定义 topic/broker 数据及 Kafka partition reassignment 计划。
-package topic
+// Package reassignment 构造 partition 迁移计划并协调计划执行。
+package reassignment
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"kafka_topic/logger"
-	"kafka_topic/retry"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"time"
+
+	"kafka_topic/internal/app/ports"
+	"kafka_topic/internal/domain/topic"
+	"kafka_topic/internal/platform/logger"
+	"kafka_topic/internal/platform/retry"
 )
 
 // ReassignmentTimeout 限制一次 Kafka partition reassignment 的最长等待时间。
@@ -52,17 +51,18 @@ func OpRun(op OpTopicInterface) error {
 
 // OperateTopic 保存单个 topic 的迁移参数和计划状态。
 type OperateTopic struct {
-	Topic
+	topic.Topic
 	newFname    string
 	oldPP       PartitionPlan
 	newPP       PartitionPlan
 	LeftBrokers string
 	ZkAddr      string
 	IsRun       bool
-	Brokers     map[int32]*Broker
+	Brokers     map[int32]*topic.Broker
 	Context     context.Context
 	ScriptPath  string
 	PlanDir     string
+	IO          ports.ReassignmentIO
 }
 
 // PartitionAttr 对应 Kafka reassignment JSON 中一个 partition 的目标分配。
@@ -175,8 +175,8 @@ type verifyState struct {
 
 // old_plan 写入 topic 选择文件、调用脚本生成旧 reassignment 计划并解析 JSON。
 func (op *OperateTopic) old_plan() error {
-	if err := validatePlanTopic(op.TopicName); err != nil {
-		return err
+	if op.IO == nil {
+		return errors.New("reassignment 文件和脚本适配器未配置")
 	}
 	planPath, err := op.planPath(false)
 	if err != nil {
@@ -195,11 +195,8 @@ func (op *OperateTopic) old_plan() error {
 	if err != nil {
 		return fmt.Errorf("编码 topic 选择文件: %w", err)
 	}
-	if err := os.MkdirAll(filepath.Dir(planPath), 0755); err != nil {
-		return fmt.Errorf("创建计划目录: %w", err)
-	}
-	if err := os.WriteFile(planPath, selectionJSON, 0644); err != nil {
-		return fmt.Errorf("写入计划文件 %q: %w", planPath, err)
+	if err := op.IO.WritePlan(planPath, selectionJSON); err != nil {
+		return err
 	}
 	logger.Info("生成 reassignment 计划:", op.TopicName)
 	args := []string{
@@ -252,11 +249,11 @@ func (op *OperateTopic) write() error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
-		return fmt.Errorf("创建计划目录: %w", err)
+	if op.IO == nil {
+		return errors.New("reassignment 文件和脚本适配器未配置")
 	}
-	if err := os.WriteFile(path, content, 0644); err != nil {
-		return fmt.Errorf("写入 reassignment 计划 %q: %w", path, err)
+	if err := op.IO.WritePlan(path, content); err != nil {
+		return fmt.Errorf("写入 reassignment 计划: %w", err)
 	}
 	op.newFname = path
 	logger.Info("计划文件已写入:", path)
@@ -265,16 +262,10 @@ func (op *OperateTopic) write() error {
 
 // runScript 使用参数数组运行 Kafka reassignment 脚本并返回完整输出。
 func (op *OperateTopic) runScript(ctx context.Context, args ...string) (string, error) {
-	command := exec.CommandContext(ctx, op.scriptPath(), args...)
-	var stdout, stderr bytes.Buffer
-	command.Stdout = &stdout
-	command.Stderr = &stderr
-	err := command.Run()
-	output := strings.TrimSpace(stdout.String() + "\n" + stderr.String())
-	if err != nil {
-		return output, fmt.Errorf("Kafka reassignment 脚本执行失败: %w", err)
+	if op.IO == nil {
+		return "", errors.New("reassignment 文件和脚本适配器未配置")
 	}
-	return output, nil
+	return op.IO.RunScript(ctx, op.ScriptPath, args...)
 }
 
 // context 返回调用方上下文；未提供时使用后台上下文。
@@ -285,42 +276,12 @@ func (op *OperateTopic) context() context.Context {
 	return context.Background()
 }
 
-// scriptPath 返回配置的 Kafka reassignment 脚本路径。
-func (op *OperateTopic) scriptPath() string {
-	if op.ScriptPath != "" {
-		return op.ScriptPath
-	}
-	if path := os.Getenv("KAFKA_REASSIGN_SCRIPT"); path != "" {
-		return path
-	}
-	return "./kafka-reassign-partitions.sh"
-}
-
 // planPath 返回兼容命名的计划文件路径。
 func (op *OperateTopic) planPath(target bool) (string, error) {
-	if err := validatePlanTopic(op.TopicName); err != nil {
-		return "", err
+	if op.IO == nil {
+		return "", errors.New("reassignment 文件和脚本适配器未配置")
 	}
-	dir := op.PlanDir
-	if dir == "" {
-		dir = os.Getenv("KAFKA_REASSIGN_PLAN_DIR")
-	}
-	if dir == "" {
-		dir = "."
-	}
-	name := "topic_" + op.TopicName + ".json"
-	if target {
-		name = "topic_new_" + op.TopicName + ".json"
-	}
-	return filepath.Join(dir, name), nil
-}
-
-// validatePlanTopic 阻止 topic 名称被用于逃逸计划目录的文件路径。
-func validatePlanTopic(name string) error {
-	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, `/\\`) {
-		return fmt.Errorf("topic 名称 %q 不能用于 reassignment 文件名", name)
-	}
-	return nil
+	return op.IO.PlanPath(op.PlanDir, op.TopicName, target)
 }
 
 // waitRetry 在上下文允许时按仓库约定等待重试间隔。

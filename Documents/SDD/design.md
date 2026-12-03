@@ -1,49 +1,35 @@
-# 技术设计：重构后实现
+# 技术设计
 
-## 1. 组件关系
+## 目录职责
 
 ```text
-main.go
-├── topics/          topic 查询、匹配和管理
-├── topics_reassign/ broker 集合分析与迁移编排
-│   └── topic/       reassignment 计划、文件和脚本适配
-├── cg/              consumer group 查询
-├── matching/        共享精确名称与 * 通配匹配
-├── kafkaclient/     Sarama Admin 配置和创建
-├── retry/           远程操作一次重试策略
-└── logger/ prettyjson
+cmd/kafka-topic/                  参数解析、依赖组装、命令分派
+internal/app/
+  topics/                         topic 查询与变更用例
+  reassignment/                   broker/RF 迁移编排与计划规则
+  consumergroups/                 consumer group 查询
+  ports/                          Kafka Admin 与 reassignment I/O 契约
+internal/domain/topic/            topic、partition、broker 数据结构
+internal/adapters/
+  kafkaclient/                    Sarama 客户端配置
+  planstore/                      计划文件路径和写入
+  reassignscript/                 外部 Kafka 脚本执行
+  reassignmentio/                 文件与脚本适配器组合
+internal/platform/                匹配、重试、日志和终端 JSON
 ```
 
-## 2. 关键边界
+## 依赖关系
 
-- `main.go` 负责 Kingpin 参数分派，保留现有命令名与参数。
-- `topics/` 校验 topic 输入、读取元数据并执行 create/delete/partition/retention 操作；集合和错误按名称稳定处理。
-- `topics_reassign/` 保留 add broker 使用全部 broker、drop broker 排除目标 broker并筛选受影响 topic 的现有策略。
-- `topic/` 将脚本进程封装为 `exec.CommandContext` 参数调用；生成计划时解析 JSON，不依赖固定输出行数；RF 扩容按排序 broker ID 选择。
-- `cg/` 复用单个 Admin 实例，先处理 group 列表错误，无匹配时不请求详情。
-- `matching/` 将普通字符按字面精确匹配，仅 `*` 表示通配符，并对结果排序。
-- `kafkaclient/` 集中配置 Sarama 超时、可选 TLS/SASL 和 Admin 创建；认证值不写入日志。
-- `retry/` 远程操作失败后等待 3 秒，再尝试一次，第二次失败返回带操作上下文的错误。
+CLI 负责组装 `AdminFactory` 和 `ReassignmentIO`，传给应用用例。Reassignment 的脚本与文件 I/O 已通过端口隔离。Kafka Admin 尚未完全分层：`AdminFactory` 返回 `sarama.ClusterAdmin`，应用包直接调用 Sarama API；领域模型不依赖 Kafka 或文件系统。
 
-## 3. reassignment 生命周期
+## 关键行为
 
-1. 校验 Kafka/ZooKeeper 地址、topic/broker/RF 输入，然后创建 Kafka Admin。
-2. 读取 broker/topic 数据并生成稳定排序的迁移对象。
-3. 使用 Kafka shell 的 `--generate` 生成目标计划，从输出提取 JSON 并验证结构。
-4. 写出 `topic_<topic>.json` 与 `topic_new_<topic>.json`。默认在当前目录，可用 `KAFKA_REASSIGN_PLAN_DIR` 指定目录；同名文件覆盖。
-5. `--run=false` 时仅生成文件；`--run=true` 时执行 `--execute`，再每 5 秒调用 `--verify`。
-6. verify 总时限固定为 10 分钟；完成、运行中、未知状态和脚本错误分别处理。进程均有 context 约束且不经 shell 拼接。
+- topic/broker/RF 命令名与参数保持原样。topic 写操作需 `--run` 才修改集群。
+- broker/RF 预演会生成计划文件；默认目录是当前目录，文件名为 `topic_<topic>.json` 和 `topic_new_<topic>.json`，同名覆盖。
+- reassignment 脚本用参数数组启动；verify 每 5 秒轮询，最长 10 分钟。
+- RF 扩容按 broker ID 排序选取副本，检查 broker 数量及 `replicas`/`log_dirs` 长度。
+- Sarama 客户端由 adapter 集中配置；远程操作失败后等待 3 秒重试一次。
 
-脚本默认为 `./kafka-reassign-partitions.sh`，可用 `KAFKA_REASSIGN_SCRIPT` 配置。verify 超时无法在未知状态下安全重试执行，因此明确返回超时错误。
+## 验证范围
 
-## 4. Kafka 客户端配置
-
-Sarama 连接、读写和 Admin 操作设置显式超时。客户端建立及远程读取使用统一的 3 秒后重试一次策略。可选环境变量包括 TLS 启用标记、CA、客户端证书/私钥、服务端名称，以及 SASL PLAIN 用户名/密码；未配置时保持未启用认证的兼容行为。
-
-## 5. 计划文件与输出
-
-计划内容在写盘前按 topic、partition 排序；broker、topic、partition、group/member 查询输出也稳定排序。写盘使用截断覆盖，不自动清理旧文件。默认 `--run=false` 仍会写计划文件，此行为与原命令保持兼容。
-
-## 6. 本地验证边界
-
-单元测试覆盖共享匹配、精确名称校验、批量错误聚合、RF 计划边界、verify 状态解析和 10 分钟硬上限。本地验证不访问 Kafka/ZooKeeper；真实 Kafka 版本、认证配置及外部脚本兼容仍需测试集群验收。
+目录迁移后尚未运行测试或构建，也未连接 Kafka/ZooKeeper。当前文档不代表真实集群或外部脚本验收通过。

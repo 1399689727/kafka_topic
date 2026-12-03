@@ -1,14 +1,14 @@
-// Package topics_reassign 编排 broker 迁移及其 topic 计划。
-package topics_reassign
+// Package reassignment 编排 broker 迁移及其 topic 计划。
+package reassignment
 
 import (
 	"errors"
 	"fmt"
-	"kafka_topic/kafkaclient"
-	"kafka_topic/logger"
-	"kafka_topic/matching"
-	"kafka_topic/topic"
-	"kafka_topic/topics"
+	"kafka_topic/internal/app/ports"
+	"kafka_topic/internal/app/topics"
+	"kafka_topic/internal/domain/topic"
+	"kafka_topic/internal/platform/logger"
+	"kafka_topic/internal/platform/matching"
 	"sort"
 	"strconv"
 	"strings"
@@ -37,9 +37,9 @@ func (ab *AddBrokers) AnalyzeInputTopics() error {
 	logger.Info("noExistTopics:", ab.NotExistTP)
 
 	// in_topics存在的topics，都需要参与生成迁移计划；
-	PlanDropTopics := map[string]topic.OpTopicInterface{}
+	PlanDropTopics := map[string]OpTopicInterface{}
 	for t, attr := range ab.ExistTP {
-		op := &topic.OperateTopic{Topic: *attr}
+		op := &OperateTopic{Topic: *attr, IO: ab.IO}
 		op.ZkAddr = ab.ZkAddr
 		op.IsRun = ab.IsRun
 		op.LeftBrokers = ab.LeftBrokers
@@ -75,7 +75,7 @@ func (ab *AddBrokers) AnalyzeBroker() error {
 }
 
 // AddBrokersRun 校验参数、创建客户端并执行新增 broker 迁移用例。
-func AddBrokersRun(kafka_servers string, add_topics string, zookeeper_servers string, is_run bool) error {
+func AddBrokersRun(newAdmin ports.AdminFactory, reassignmentIO ports.ReassignmentIO, kafka_servers string, add_topics string, zookeeper_servers string, is_run bool) error {
 	if err := matching.Validate(add_topics); err != nil {
 		return err
 	}
@@ -86,7 +86,7 @@ func AddBrokersRun(kafka_servers string, add_topics string, zookeeper_servers st
 	var err error
 	servers := strings.Split(kafka_servers, ",")
 	db := &AddBrokers{}
-	db.AD, err = kafkaclient.NewAdmin(servers)
+	db.AD, err = newAdmin(servers)
 	if err != nil {
 		logger.Error(err.Error())
 		return err
@@ -94,6 +94,7 @@ func AddBrokersRun(kafka_servers string, add_topics string, zookeeper_servers st
 
 	defer db.AD.Close()
 	db.ZkAddr = zookeeper_servers
+	db.IO = reassignmentIO
 	db.IsRun = is_run
 	db.InputTopicStr = add_topics
 
@@ -194,9 +195,9 @@ func (db *DropBrokers) AnalyzeInputTopics() error {
 	}
 	//logrus.Debug("move_topics:", move_topics)
 	// 20230214: 排除rf数据量比所有剩下brokers数量大的情况，这种情况生成文件会报错，这个路逻辑迁移到isMove
-	PlanDropTopics := map[string]topic.OpTopicInterface{}
+	PlanDropTopics := map[string]OpTopicInterface{}
 	for t, attr := range move_topics {
-		op := &topic.OperateTopic{Topic: *attr}
+		op := &OperateTopic{Topic: *attr, IO: db.IO}
 		op.ZkAddr = db.ZkAddr
 		op.IsRun = db.IsRun
 		op.LeftBrokers = db.LeftBrokers
@@ -208,7 +209,7 @@ func (db *DropBrokers) AnalyzeInputTopics() error {
 }
 
 // DropBrokersRun 校验参数、创建客户端并执行删除 broker 前的迁移用例。
-func DropBrokersRun(kafka_servers string, delete_brokers string, zookeeper_servers string, is_run bool) error {
+func DropBrokersRun(newAdmin ports.AdminFactory, reassignmentIO ports.ReassignmentIO, kafka_servers string, delete_brokers string, zookeeper_servers string, is_run bool) error {
 	if _, err := parseBrokerIDs(delete_brokers); err != nil {
 		return err
 	}
@@ -219,13 +220,14 @@ func DropBrokersRun(kafka_servers string, delete_brokers string, zookeeper_serve
 	var err error
 	servers := strings.Split(kafka_servers, ",")
 	db := &DropBrokers{}
-	db.AD, err = kafkaclient.NewAdmin(servers)
+	db.AD, err = newAdmin(servers)
 	if err != nil {
 		return err
 	}
 
 	defer db.AD.Close()
 	db.ZkAddr = zookeeper_servers
+	db.IO = reassignmentIO
 	db.IsRun = is_run
 	db.DeleteBrokerStr = delete_brokers
 	db.InputTopicStr = "*"

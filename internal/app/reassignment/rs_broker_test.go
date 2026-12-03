@@ -1,5 +1,5 @@
 // 本文件测试 reassignment 状态输出解析和执行超时常量。
-package topic
+package reassignment
 
 import (
 	"testing"

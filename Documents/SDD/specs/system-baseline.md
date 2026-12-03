@@ -1,83 +1,37 @@
-# 系统规格：Kafka Topic Manager 当前基线
+# 系统规格：当前实现
 
-## 1. 范围
+## 范围
 
-这是一个通过命令行管理 Kafka topics、consumer groups、brokers 及分区副本分配的工具。规格记录当前代码中可见的能力，不扩展到 Kafka 集群部署、消息生产消费或权限管理。
+Kafka 命令行工具，用于查询 topics、brokers、consumer groups，并管理 topic 属性及副本迁移。不负责部署 Kafka 或处理消息。
 
-## 2. 用户与运行环境
+## 命令
 
-- 用户：需要查询 Kafka 元数据，或批量维护 topic、分区和副本分配的运维人员。
-- 输入：Kafka bootstrap server 地址列表（逗号分隔）；部分 broker/RF 操作还要求 ZooKeeper 地址和 Kafka 脚本环境。
-- 依赖：Sarama ClusterAdmin；broker 迁移/RF 操作默认使用 `./kafka-reassign-partitions.sh`，也可通过 `KAFKA_REASSIGN_SCRIPT` 配置。
-- 当前版本信息：`go.mod` 为 Go 1.17，模块名 `kafka_topic`。
+| 命令 | 参数 | 行为 |
+|---|---|---|
+| `query_brokers` | `<kafka_servers>` | 查询 broker ID、rack 和地址。 |
+| `query_topics` | `<kafka_servers> <topics>` | 查询匹配 topic 概要。 |
+| `desc_topics` | `<kafka_servers> <topics>` | 查询 topic 及 partition 元数据。 |
+| `create_topics` | `<kafka_servers> <topics> [num_partition] [replica_factor] [--run]` | 创建精确名称；分区和副本默认均为 3。 |
+| `drop_topics` | `<kafka_servers> <topics> [--run]` | 删除精确名称。 |
+| `modify_topics_attr` | `<kafka_servers> <topics> <partition:N\|retention_ms:N> [--run]` | 增加 partition 或设置 `retention.ms`。 |
+| `add_broker` | `<kafka_servers> <zookeeper_servers> <topics> [--run]` | 为所选 topic 生成 broker reassignment 计划。 |
+| `drop_broker` | `<kafka_servers> <zookeeper_servers> <broker_ids> [--run]` | 将受影响副本迁移到剩余 broker。 |
+| `modify_topics_rf` | `<kafka_servers> <zookeeper_servers> <topics> rf:N [--run]` | 通过 reassignment 修改副本数；目标 RF 至少为 2。 |
+| `query_cg` / `desc_cg` | `<kafka_servers> <groups>` | 查询 consumer group 状态；详情命令增加成员信息。 |
 
-## 3. 功能需求（现状）
+地址列表、topic 和 group 名称以逗号分隔。匹配输入支持精确名称与 `*` 通配；创建、删除和属性修改只接受精确 topic 名称。
 
-### FR-01 查询 brokers
+## 运行行为
 
-`query_brokers <kafka_servers>` 查询集群 broker 元数据，输出 broker ID、rack、地址等字段。
+- `--run` 默认为 false。Topic 命令只读取并展示目标；broker/RF 命令仍生成计划文件，但不执行 `--execute`。
+- broker/RF 计划文件默认为当前目录的 `topic_<topic>.json` 和 `topic_new_<topic>.json`，可用 `KAFKA_REASSIGN_PLAN_DIR` 改目录；同名文件会覆盖。
+- reassignment 默认脚本为 `./kafka-reassign-partitions.sh`，可用 `KAFKA_REASSIGN_SCRIPT` 改路径。Verify 每 5 秒轮询，最多 10 分钟。
+- Kafka server 地址通过 Sarama Admin 访问。支持可选 TLS 与 SASL PLAIN 环境配置；首次远程调用失败后等待 3 秒重试一次。
+- 应用用例仍直接使用 `sarama.ClusterAdmin`，客户端 SDK 尚未完全隔离在 adapter 内。
+- RF 缩容保留现有副本顺序；扩容按 broker ID 稳定选择目标 broker。
 
-### FR-02 查询 topics
+## 运行环境与限制
 
-`query_topics <kafka_servers> <topics>` 查询 topic 概要。输入支持逗号分隔名称和 `*` 通配符；其他字符按字面匹配。查询详情 `desc_topics` 还输出分区 leader、replicas、ISR、offline replicas 等元数据。
-
-### FR-03 创建 topics
-
-`create_topics <kafka_servers> <topics> [--run]` 为不存在的精确 topic 名称创建 topic。分区数默认 3，副本数默认 3。未指定 `--run` 时不会调用创建 API。
-
-### FR-04 删除 topics
-
-`drop_topics <kafka_servers> <topics> [--run]` 针对输入中的精确名称删除 topic。未指定 `--run` 时不会调用删除 API。
-
-### FR-05 修改 topic 属性
-
-`modify_topics_attr <kafka_servers> <topics> <key:value> [--run]` 支持：
-
-- `partition:<数量>`：调用 CreatePartitions 增加分区。
-- `retention_ms:<毫秒>`：设置 `retention.ms` 配置。
-
-修改前对 topic 名称进行精确匹配；未指定 `--run` 时不会调用修改 API。
-
-### FR-06 增加 broker 后重分配
-
-`add_broker <kafka_servers> <zookeeper_servers> <topics|*> [--run]` 获取当前 broker 列表，并以全部 broker 作为 reassignment 目标，选择输入 topic 生成重分配计划。实际执行时调用 Kafka reassignment shell 脚本并轮询 verify 输出。
-
-### FR-07 删除 broker 前迁移副本
-
-`drop_broker <kafka_servers> <zookeeper_servers> <broker_ids> [--run]` 从保留 broker 列表中排除指定 ID，筛选包含待删除 broker 副本且副本数不超过保留 broker 数量的 topics，然后生成迁移计划。未满足副本数条件的 topic 不会进入迁移计划。
-
-### FR-08 修改副本因子
-
-`modify_topics_rf <kafka_servers> <zookeeper_servers> <topics|pattern> rf:<数量> [--run]` 通过 reassignment 修改匹配 topic 的副本数。实现拒绝小于 2 的目标值；其他 key 不支持。
-
-### FR-09 查询 consumer groups
-
-`query_cg <kafka_servers> <groups|pattern>` 输出匹配 consumer group 的 ID 和状态。`desc_cg` 附加输出 group member 的 client ID 和 host。匹配支持逗号分隔名称和 `*`。
-
-## 4. 重要行为与边界
-
-- `--run` 缺省为 false。topic 变更操作在该模式下只读取和打印匹配到的现状；broker/RF reassignment 操作仍会生成旧计划和新计划 JSON 文件，然后跳过执行。
-- reassignment 计划文件命名为 `topic_<topic>.json` 和 `topic_new_<topic>.json`，默认写在进程当前工作目录，可配置计划目录；同名文件覆盖。
-- verify 每 5 秒轮询，最长 10 分钟后返回超时错误；脚本通过参数数组启动，不经过 shell。
-- Sarama 客户端由统一配置构造，支持可选 TLS/SASL；远程操作失败后等待 3 秒重试一次。
-- 命令错误由入口记录并以非零状态退出。
-- 查询和计划输出按稳定顺序排序，formatter 错误会返回调用方。
-- README 使用 `main.go` 当前注册的命令名。
-
-## 5. 非功能需求（目标约束与现状）
-
-- 远程调用首次失败等待 3 秒后重试一次。
-- 外部脚本调用有进程 context；verify 总时限 10 分钟。
-- 有副作用的操作需让用户能确认目标 topic、broker 和生成计划；当前 broker/RF 命令会打印计划对象，但未提供统一的结构化确认摘要。
-- 操作产生的计划文件当前使用相对路径，需在文档与运维流程中明确工作目录。
-
-## 6. 验收条件
-
-1. 帮助信息中的命令名、必选参数、默认值与本规格一致。
-2. 查询命令只读取 Kafka 元数据，输出所选 topic/group 的概要或详情。
-3. 未指定 `--run` 时，不调用 topic 创建、删除、属性修改或 reassignment execute。
-4. 指定 `--run` 时，操作目标限于匹配结果；无法建立连接、解析参数或执行外部命令时返回错误。
-5. reassignment 计划包含目标 topic 的 partition、replicas 和 log_dirs，并可供 Kafka 脚本读取。
-6. 错误场景需覆盖不支持的属性 key、无效 RF、不可用 broker 数量不足、外部脚本失败及验证未完成等情况。
-
-> 本地单元测试已运行并通过；未连接 Kafka/ZooKeeper，因此真实集群与脚本兼容仍未验收。
+- Go 1.17；依赖 Sarama、Kingpin、Logrus。
+- broker/RF 命令需要 ZooKeeper 地址及兼容的 Kafka reassignment 脚本。
+- 目录迁移后的本地测试/构建尚未执行。Kafka 版本、TLS/SASL 实际配置和脚本兼容性尚未在集群验收。

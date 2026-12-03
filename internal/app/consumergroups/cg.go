@@ -1,5 +1,5 @@
-// Package cg 查询 Kafka consumer group 的状态和成员信息。
-package cg
+// Package consumergroups 查询 Kafka consumer group 的状态和成员信息。
+package consumergroups
 
 import (
 	"context"
@@ -8,10 +8,10 @@ import (
 	"strings"
 
 	"github.com/Shopify/sarama"
-	"kafka_topic/kafkaclient"
-	"kafka_topic/matching"
-	"kafka_topic/prettyjson"
-	"kafka_topic/retry"
+	"kafka_topic/internal/app/ports"
+	"kafka_topic/internal/platform/matching"
+	"kafka_topic/internal/platform/prettyjson"
+	"kafka_topic/internal/platform/retry"
 )
 
 // GroupMemberDescription 保存 consumer group 成员的客户端标识和主机地址。
@@ -51,7 +51,7 @@ func FuzzySearch(inGroup []string, allGroups map[string]bool) (map[string]bool, 
 }
 
 // DescConGroups 查询匹配 consumer group 的状态；详情模式还会输出成员客户端信息。
-func DescConGroups(inServers string, inGroup string, isDetail bool) error {
+func DescConGroups(newAdmin ports.AdminFactory, inServers string, inGroup string, isDetail bool) error {
 	if err := matching.Validate(inGroup); err != nil {
 		return err
 	}
@@ -59,7 +59,7 @@ func DescConGroups(inServers string, inGroup string, isDetail bool) error {
 	if err != nil {
 		return err
 	}
-	admin, err := kafkaclient.NewAdmin(servers)
+	admin, err := newAdmin(servers)
 	if err != nil {
 		return fmt.Errorf("create Kafka admin client: %w", err)
 	}

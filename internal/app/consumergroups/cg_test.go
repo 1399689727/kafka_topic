@@ -1,5 +1,5 @@
 // 本文件测试 consumer group 共享匹配逻辑的错误传播和结果选择。
-package cg
+package consumergroups
 
 import "testing"
 

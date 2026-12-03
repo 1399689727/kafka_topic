@@ -5,12 +5,12 @@ import (
 	"context"
 	"fmt"
 	"github.com/Shopify/sarama"
-	"kafka_topic/kafkaclient"
-	"kafka_topic/logger"
-	"kafka_topic/matching"
-	"kafka_topic/prettyjson"
-	"kafka_topic/retry"
-	"kafka_topic/topic"
+	"kafka_topic/internal/app/ports"
+	"kafka_topic/internal/domain/topic"
+	"kafka_topic/internal/platform/logger"
+	"kafka_topic/internal/platform/matching"
+	"kafka_topic/internal/platform/prettyjson"
+	"kafka_topic/internal/platform/retry"
 	"sort"
 	"strings"
 )
@@ -172,7 +172,7 @@ func FuzzySearch(in_topics_str string, all_topics map[string]*topic.Topic) (map[
 }
 
 // QueryTopicsRun 创建 Kafka 管理客户端并查询指定的 topic。
-func QueryTopicsRun(kafka_servers string, query_topics string, isDetail bool) (Topics, error) {
+func QueryTopicsRun(newAdmin ports.AdminFactory, kafka_servers string, query_topics string, isDetail bool) (Topics, error) {
 
 	var err error
 	ts := Topics{}
@@ -182,7 +182,7 @@ func QueryTopicsRun(kafka_servers string, query_topics string, isDetail bool) (T
 	servers := strings.Split(kafka_servers, ",")
 	ts.IsDetail = isDetail
 	ts.InputTopicStr = query_topics
-	ts.AD, err = kafkaclient.NewAdmin(servers)
+	ts.AD, err = newAdmin(servers)
 	if err != nil {
 		return ts, err
 	}

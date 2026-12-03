@@ -3,20 +3,19 @@ package main
 
 import (
 	"fmt"
-	//"github.com/alecthomas/kingpin"
 	"github.com/alecthomas/kingpin/v2"
 	"github.com/sirupsen/logrus"
-	"kafka_topic/cg"
-	"kafka_topic/logger"
-	"kafka_topic/topics"
-	"kafka_topic/topics_reassign"
+	"kafka_topic/internal/adapters/kafkaclient"
+	"kafka_topic/internal/adapters/reassignmentio"
+	"kafka_topic/internal/app/consumergroups"
+	"kafka_topic/internal/app/reassignment"
+	"kafka_topic/internal/app/topics"
+	"kafka_topic/internal/platform/logger"
 	"os"
 )
 
-// sarama.Broker
-
 var (
-	app                  = kingpin.New("chat", "A command-line chat application.")
+	app                  = kingpin.New("kafka_topics", "Kafka topic and broker management CLI.")
 	debug                = app.Flag("debug", "Enable debug mode.").Bool()
 	broker_list          = app.Command("query_brokers", "broker list.")
 	broker_kafka_servers = broker_list.Arg("kafka_servers", "172.30.65.67:9092").Required().String()
@@ -98,49 +97,49 @@ func main() {
 
 	// broker
 	case broker_list.FullCommand():
-		err = topics_reassign.QueryBrokersRun(*broker_kafka_servers)
+		err = reassignment.QueryBrokersRun(kafkaclient.NewAdmin, *broker_kafka_servers)
 
 	case delete_broker.FullCommand():
 
-		err = topics_reassign.DropBrokersRun(*delete_kafka_servers, *delete_brokers, *delete_zookeeper_servers, *delete_is_run)
+		err = reassignment.DropBrokersRun(kafkaclient.NewAdmin, reassignmentio.Local{}, *delete_kafka_servers, *delete_brokers, *delete_zookeeper_servers, *delete_is_run)
 
 	case add_broker.FullCommand():
 
-		err = topics_reassign.AddBrokersRun(*add_kafka_servers, *add_topics, *add_zookeeper_servers, *add_is_run)
+		err = reassignment.AddBrokersRun(kafkaclient.NewAdmin, reassignmentio.Local{}, *add_kafka_servers, *add_topics, *add_zookeeper_servers, *add_is_run)
 
 	case modify_specific.FullCommand():
 
-		err = topics_reassign.ModifyRfRun(*modify_specific_kafka_servers, *modify_specific_zookeeper_servers, *modify_specific_topics, *modify_specific_new, *modify_specific_run)
+		err = reassignment.ModifyRfRun(kafkaclient.NewAdmin, reassignmentio.Local{}, *modify_specific_kafka_servers, *modify_specific_zookeeper_servers, *modify_specific_topics, *modify_specific_new, *modify_specific_run)
 
 	// topic
 	case create.FullCommand():
 
-		err = topics.CreateTopicsRun(*create_kafka_servers, *create_topics, *create_num_partition, *create_replica_factor, *create_run)
+		err = topics.CreateTopicsRun(kafkaclient.NewAdmin, *create_kafka_servers, *create_topics, *create_num_partition, *create_replica_factor, *create_run)
 
 	case drop.FullCommand():
 
-		err = topics.DropTopicsRun(*drop_kafka_servers, *drop_topics, *drop_run)
+		err = topics.DropTopicsRun(kafkaclient.NewAdmin, *drop_kafka_servers, *drop_topics, *drop_run)
 
 	case modify.FullCommand():
 
-		err = topics.ModifyTopicsRun(*modify_kafka_servers, *modify_topics, *modify_topic_attr, *modify_run)
+		err = topics.ModifyTopicsRun(kafkaclient.NewAdmin, *modify_kafka_servers, *modify_topics, *modify_topic_attr, *modify_run)
 
 	case query.FullCommand():
 
-		_, err = topics.QueryTopicsRun(*query_kafka_servers, *query_topics, false)
+		_, err = topics.QueryTopicsRun(kafkaclient.NewAdmin, *query_kafka_servers, *query_topics, false)
 
 	case desc_topics.FullCommand():
 
-		_, err = topics.QueryTopicsRun(*desc_topics_kafka_servers, *desc_topics_topics, true)
+		_, err = topics.QueryTopicsRun(kafkaclient.NewAdmin, *desc_topics_kafka_servers, *desc_topics_topics, true)
 
 	// consumer group
 	case query_cg.FullCommand():
 
-		err = cg.DescConGroups(*query_cg_kafka_servers, *query_cg_groups, false)
+		err = consumergroups.DescConGroups(kafkaclient.NewAdmin, *query_cg_kafka_servers, *query_cg_groups, false)
 
 	case desc_cg.FullCommand():
 
-		err = cg.DescConGroups(*desc_cg_kafka_servers, *desc_cg_groups, true)
+		err = consumergroups.DescConGroups(kafkaclient.NewAdmin, *desc_cg_kafka_servers, *desc_cg_groups, true)
 
 	}
 	if err != nil {

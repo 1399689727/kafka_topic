@@ -1,13 +1,13 @@
-// Package topics_reassign 编排 topic 副本因子调整。
-package topics_reassign
+// Package reassignment 编排 topic 副本因子调整。
+package reassignment
 
 import (
 	"errors"
-	"kafka_topic/kafkaclient"
-	"kafka_topic/logger"
-	"kafka_topic/matching"
-	"kafka_topic/topic"
-	"kafka_topic/topics"
+	"kafka_topic/internal/app/ports"
+	"kafka_topic/internal/app/topics"
+	"kafka_topic/internal/domain/topic"
+	"kafka_topic/internal/platform/logger"
+	"kafka_topic/internal/platform/matching"
 	"sort"
 	"strconv"
 	"strings"
@@ -48,15 +48,16 @@ func (rf *OperateRFs) AnalyzeInputTopics() error {
 	logger.Info("noExistTopics:", rf.NotExistTP)
 	logger.Info("ExistTP:", rf.ExistTP)
 
-	PlanDropTopics := map[string]topic.OpTopicInterface{}
+	PlanDropTopics := map[string]OpTopicInterface{}
 	for t, attr := range rf.ExistTP {
-		op := &topic.OperateTopicRF{}
+		op := &OperateTopicRF{}
 		op.Topic = *attr
 		op.ZkAddr = rf.ZkAddr
 		op.IsRun = rf.IsRun
 		op.LeftBrokers = rf.LeftBrokers
 		op.NewRF = rf.NewRF
 		op.Brokers = rf.Brokers
+		op.IO = rf.IO
 		PlanDropTopics[t] = op
 	}
 	//logrus.Info("PlanMoveTopics:", _plan_modify_topics)
@@ -93,7 +94,7 @@ func (rf *OperateRFs) AnalyzeBroker() error {
 }
 
 // ModifyRfRun 校验 RF 参数并执行目标 topic 的副本因子调整。
-func ModifyRfRun(kafka_servers string, zookeeper_servers string, in_topics string, new_rf_or_new_leaderRack string, is_run bool) error {
+func ModifyRfRun(newAdmin ports.AdminFactory, reassignmentIO ports.ReassignmentIO, kafka_servers string, zookeeper_servers string, in_topics string, new_rf_or_new_leaderRack string, is_run bool) error {
 
 	// rf:3|leader_rack:1
 	parts := strings.SplitN(new_rf_or_new_leaderRack, ":", 2)
@@ -114,7 +115,7 @@ func ModifyRfRun(kafka_servers string, zookeeper_servers string, in_topics strin
 	}
 
 	servers := strings.Split(kafka_servers, ",")
-	AD, err := kafkaclient.NewAdmin(servers)
+	AD, err := newAdmin(servers)
 	if err != nil {
 		return err
 	}
@@ -127,6 +128,7 @@ func ModifyRfRun(kafka_servers string, zookeeper_servers string, in_topics strin
 		new_specific_val := int16(specific_val)
 
 		op.ZkAddr = zookeeper_servers
+		op.IO = reassignmentIO
 		op.IsRun = is_run
 		op.NewRF = new_specific_val
 		op.InputTopicStr = in_topics

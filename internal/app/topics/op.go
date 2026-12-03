@@ -6,10 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"github.com/Shopify/sarama"
-	"kafka_topic/kafkaclient"
-	"kafka_topic/logger"
-	"kafka_topic/retry"
-	"kafka_topic/topic"
+	"kafka_topic/internal/app/ports"
+	"kafka_topic/internal/domain/topic"
+	"kafka_topic/internal/platform/logger"
+	"kafka_topic/internal/platform/retry"
 	"sort"
 	"strconv"
 	"strings"
@@ -127,7 +127,7 @@ func (ts *DropTopics) Operate() error {
 }
 
 // DropTopicsRun 校验输入并执行 topic 删除用例。
-func DropTopicsRun(kafka_servers string, drop_topics string, is_run bool) error {
+func DropTopicsRun(newAdmin ports.AdminFactory, kafka_servers string, drop_topics string, is_run bool) error {
 	if _, err := parseExactNames(drop_topics); err != nil {
 		return err
 	}
@@ -136,7 +136,7 @@ func DropTopicsRun(kafka_servers string, drop_topics string, is_run bool) error 
 	ot := &DropTopics{}
 
 	servers := strings.Split(kafka_servers, ",")
-	ot.AD, err = kafkaclient.NewAdmin(servers)
+	ot.AD, err = newAdmin(servers)
 	if err != nil {
 		return err
 	}
@@ -185,7 +185,7 @@ func (ts *CreateTopics) Operate() error {
 }
 
 // CreateTopicsRun 校验名称、分区和副本参数后执行创建用例。
-func CreateTopicsRun(kafka_servers string, create_topics string, create_num_partition int32, create_replica_factor int16, is_run bool) error {
+func CreateTopicsRun(newAdmin ports.AdminFactory, kafka_servers string, create_topics string, create_num_partition int32, create_replica_factor int16, is_run bool) error {
 	if create_num_partition < 1 {
 		return errors.New("分区数必须大于 0")
 	}
@@ -200,7 +200,7 @@ func CreateTopicsRun(kafka_servers string, create_topics string, create_num_part
 	ot := &CreateTopics{}
 
 	servers := strings.Split(kafka_servers, ",")
-	ot.AD, err = kafkaclient.NewAdmin(servers)
+	ot.AD, err = newAdmin(servers)
 	if err != nil {
 		return err
 	}
@@ -283,7 +283,7 @@ func (ts *ModifyTopics) Operate() error {
 }
 
 // ModifyTopicsRun 校验属性参数并执行 topic 修改用例。
-func ModifyTopicsRun(kafka_servers string, modify_topics string, modify_topic_attr string, is_run bool) error {
+func ModifyTopicsRun(newAdmin ports.AdminFactory, kafka_servers string, modify_topics string, modify_topic_attr string, is_run bool) error {
 	if _, err := parseExactNames(modify_topics); err != nil {
 		return err
 	}
@@ -310,7 +310,7 @@ func ModifyTopicsRun(kafka_servers string, modify_topics string, modify_topic_at
 	var err error
 	servers := strings.Split(kafka_servers, ",")
 	ot := &ModifyTopics{}
-	ot.AD, err = kafkaclient.NewAdmin(servers)
+	ot.AD, err = newAdmin(servers)
 	if err != nil {
 		return err
 	}

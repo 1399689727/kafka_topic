@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"github.com/Shopify/sarama"
-	"kafka_topic/retry"
+	"kafka_topic/internal/platform/retry"
 )
 
 // NewAdmin 创建使用统一超时和可选 TLS/SASL 环境配置的 ClusterAdmin。

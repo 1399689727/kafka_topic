@@ -1,9 +1,11 @@
 // 本文件测试 RF 调整计划的稳定选择和边界校验。
-package topic
+package reassignment
 
 import (
 	"reflect"
 	"testing"
+
+	"kafka_topic/internal/domain/topic"
 )
 
 // TestRFExpansionIsDeterministic 检查扩容按 broker ID 排序并稳定分配 log_dirs。
@@ -13,7 +15,7 @@ func TestRFExpansionIsDeterministic(t *testing.T) {
 			oldPP: PartitionPlan{Version: 1, Partitions: []PartitionAttr{{
 				Topic: "orders", Partition: 0, Replica: []int32{2, 1}, LogDirs: []string{"d1", "d2"},
 			}}},
-			Brokers: map[int32]*Broker{4: {}, 3: {}, 2: {}, 1: {}},
+			Brokers: map[int32]*topic.Broker{4: {}, 3: {}, 2: {}, 1: {}},
 		},
 		NewRF: 3,
 	}
@@ -34,7 +36,7 @@ func TestRFExpansionRejectsInsufficientBrokers(t *testing.T) {
 	rf := &OperateTopicRF{
 		OperateTopic: OperateTopic{
 			oldPP:   PartitionPlan{Partitions: []PartitionAttr{{Replica: []int32{1}, LogDirs: []string{"d1"}}}},
-			Brokers: map[int32]*Broker{1: {}},
+			Brokers: map[int32]*topic.Broker{1: {}},
 		},
 		NewRF: 2,
 	}

@@ -1,5 +1,5 @@
 // 本文件实现 RF reassignment 计划的确定性副本与日志目录调整。
-package topic
+package reassignment
 
 import (
 	"errors"

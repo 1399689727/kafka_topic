@@ -1,26 +1,26 @@
-// Package topics_reassign 查询 broker 元数据并协调 broker 迁移流程。
-package topics_reassign
+// Package reassignment 查询 broker 元数据并协调 broker 迁移流程。
+package reassignment
 
 import (
 	"context"
 	"fmt"
 	"github.com/Shopify/sarama"
-	"kafka_topic/kafkaclient"
-	"kafka_topic/prettyjson"
-	"kafka_topic/retry"
-	"kafka_topic/topic"
-	"kafka_topic/topics"
+	"kafka_topic/internal/app/ports"
+	"kafka_topic/internal/app/topics"
+	"kafka_topic/internal/domain/topic"
+	"kafka_topic/internal/platform/prettyjson"
+	"kafka_topic/internal/platform/retry"
 	"sort"
 	"strings"
 )
 
 // QueryBrokersRun 查询并按 broker ID 顺序输出 broker 元数据。
-func QueryBrokersRun(kafka_servers string) error {
+func QueryBrokersRun(newAdmin ports.AdminFactory, kafka_servers string) error {
 
 	var err error
 	servers := strings.Split(kafka_servers, ",")
 	ts := &OperateBrokers{}
-	ts.AD, err = kafkaclient.NewAdmin(servers)
+	ts.AD, err = newAdmin(servers)
 	if err != nil {
 		return err
 	}
@@ -53,7 +53,7 @@ type OpBrokerInterface interface {
 	AnalyzeBroker() error
 	AnalyzeInputTopics() error
 	getLeftBrokers() string
-	getPlanMoveTopics() map[string]topic.OpTopicInterface
+	getPlanMoveTopics() map[string]OpTopicInterface
 }
 
 // Run 分析 broker 和 topic 后按名称排序执行迁移计划并汇总所有失败项。
@@ -73,7 +73,7 @@ func Run(op OpBrokerInterface) error {
 	fmt.Printf("AvailableBrokers: %s, AffectedTopics: %v\n", op.getLeftBrokers(), topicNames)
 	var failures []string
 	for _, name := range topicNames {
-		if err := topic.OpRun(plans[name]); err != nil {
+		if err := OpRun(plans[name]); err != nil {
 			failures = append(failures, fmt.Sprintf("%s: %v", name, err))
 		}
 	}
@@ -86,9 +86,10 @@ func Run(op OpBrokerInterface) error {
 // OperateBrokers 保存 broker 管理操作共享的 Kafka 与迁移状态。
 type OperateBrokers struct {
 	topics.OpTopics
-	LeftBrokers    string                            // 剩余的brokers
-	PlanMoveTopics map[string]topic.OpTopicInterface // 需要迁移的topics
+	LeftBrokers    string                      // 剩余的brokers
+	PlanMoveTopics map[string]OpTopicInterface // 需要迁移的topics
 	ZkAddr         string
+	IO             ports.ReassignmentIO
 }
 
 // AnalyzeBroker 为通用 broker 操作提供空实现。
@@ -108,7 +109,7 @@ func (dts *OperateBrokers) getLeftBrokers() string {
 }
 
 // getPlanMoveTopics 返回需要执行 reassignment 的 topic 计划。
-func (ts *OperateBrokers) getPlanMoveTopics() map[string]topic.OpTopicInterface {
+func (ts *OperateBrokers) getPlanMoveTopics() map[string]OpTopicInterface {
 
 	return ts.PlanMoveTopics
 }

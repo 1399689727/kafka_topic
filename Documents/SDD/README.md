@@ -1,28 +1,24 @@
-# Kafka Topic Manager SDD
+# Kafka Topic Manager：SDD 文档
 
-## 文档用途
+本文档集描述当前代码结构、命令行为和未完成的验证，不把静态审阅结果当作集群验收。
 
-本目录以 Specification-Driven Development（SDD）的方式记录 `kafka_topic` 当前系统基线，供后续需求澄清、设计和实现评审使用。当前文档基于仓库代码与 `ReadMe.md` 的静态分析；它描述已观察到的行为，不代表所有行为都已在真实 Kafka 集群验证。
+## 文档
 
-## 文档导航
+- [系统规格](specs/system-baseline.md)：命令与运行行为。
+- [技术设计](design.md)：目录职责和依赖边界。
+- [后续事项](tasks.md)：已知限制和待完成验证。
+- [构建说明](../build.md)：本地构建命令。
+- [项目约定](constitution.md)：后续需求和实现约束。
+- [架构约定](architecture.md)：分层原则、Go 包组织方式和审阅清单。
+- [Go 项目通用开发规范](../go/go-project-standard.md)：供本仓库和其他 Go 项目复用的编码、错误、I/O、测试和交付标准。
 
-- [项目约定与约束](constitution.md)：实现及后续需求应遵守的仓库约束和安全边界。
-- [系统规格](specs/system-baseline.md)：目标用户、功能需求、命令接口、限制与验收条件。
-- [技术设计](design.md)：模块划分、依赖关系、核心操作流程和数据结构。
-- [差距与后续工作](tasks.md)：当前发现的风险、待澄清项和建议的实现顺序。
-- [完整重构计划](refactor-plan.md)：重构范围、兼容原则、实施阶段、验收标准和工期估算。
+## 基线
 
-## 当前基线
-
-| 项目 | 当前情况 |
+| 项目 | 当前值 |
 |---|---|
-| 语言与版本 | Go；`go.mod` 声明 Go 1.17 |
-| 主要依赖 | Shopify Sarama、Kingpin、Logrus |
-| Kafka 管理接口 | Kafka Admin API；broker/topic reassignment 另调用 Kafka shell 脚本 |
-| 操作模式 | topic/broker/RF 命令提供 `--run`；topic 默认不变更，broker/RF 默认生成计划文件但不执行 |
-| CodeGraph | 已初始化；16 个文件、203 个节点、438 条关系（13 Go、3 XML） |
-| 文档状态 | SDD 重构计划已实施；本地单元测试通过，真实集群验收未执行 |
-
-## SDD 工作约定
-
-新增或变更能力时，先更新对应规格中的场景和验收条件，再更新设计与任务清单，最后实施代码。规格应明确输入、预期输出、失败条件及是否会产生集群副作用。变更完成后，把本目录的“当前基线”与真实实现保持一致。
+| Go | 1.17 |
+| 主要依赖 | Sarama、Kingpin、Logrus |
+| 入口 | `cmd/kafka-topic` |
+| 目录边界 | `internal/app`、`internal/domain`、`internal/adapters`、`internal/platform` |
+| CodeGraph | 24 个 Go 文件，索引已更新 |
+| 验证 | 目录迁移后尚未运行测试或构建；未连接 Kafka/ZooKeeper |
