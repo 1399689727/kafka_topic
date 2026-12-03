@@ -1,23 +1,28 @@
+// Package topics_reassign 编排 topic 副本因子调整。
 package topics_reassign
 
 import (
 	"errors"
-	"github.com/Shopify/sarama"
+	"kafka_topic/kafkaclient"
 	"kafka_topic/logger"
+	"kafka_topic/matching"
 	"kafka_topic/topic"
 	"kafka_topic/topics"
+	"sort"
 	"strconv"
 	"strings"
 )
 
+// OperateRFs 保存 RF 调整所需的 broker、topic 和目标副本因子。
 type OperateRFs struct {
 	OperateBrokers
-	AllMatchTP 	 	   	   map[string]*topic.Topic				  // 所有匹配的topics
-	Brokers 			   map[int32]*topic.Broker
-	NewRF              	   int16
+	AllMatchTP map[string]*topic.Topic // 所有匹配的topics
+	Brokers    map[int32]*topic.Broker
+	NewRF      int16
 }
 
-func (rf *OperateRFs)AnalyzeInputTopics() error {
+// AnalyzeInputTopics 筛选 RF 不同于目标值的 topics 并构造调整计划。
+func (rf *OperateRFs) AnalyzeInputTopics() error {
 
 	var err error
 	// 1, 先找出来所有不匹配rf的topics AllMatchTP
@@ -36,7 +41,10 @@ func (rf *OperateRFs)AnalyzeInputTopics() error {
 	// 2, 替换ATP为所有等待修改的topics;
 	rf.AllMatchTP = all_modify_topics_m
 	//rf.AllTP = all_modify_topics_m
-	rf.ExistTP = topics.FuzzySearch(rf.InputTopicStr, rf.AllMatchTP)
+	rf.ExistTP, err = topics.FuzzySearch(rf.InputTopicStr, rf.AllMatchTP)
+	if err != nil {
+		return err
+	}
 	logger.Info("noExistTopics:", rf.NotExistTP)
 	logger.Info("ExistTP:", rf.ExistTP)
 
@@ -61,7 +69,8 @@ func (rf *OperateRFs)AnalyzeInputTopics() error {
 	return nil
 }
 
-func (rf *OperateRFs)AnalyzeBroker() error {
+// AnalyzeBroker 读取 broker 列表并按 ID 排序构造扩容目标集合。
+func (rf *OperateRFs) AnalyzeBroker() error {
 
 	var err error
 	rf.Brokers, err = rf.GetAllBrokers()
@@ -69,24 +78,43 @@ func (rf *OperateRFs)AnalyzeBroker() error {
 		return err
 	}
 	// 所有的brokers都可用；
-	left_brokers := []string{}
+	brokerIDs := make([]int32, 0, len(rf.Brokers))
 	for b, _ := range rf.Brokers {
-		left_brokers = append(left_brokers, strconv.Itoa(int(b)))
+		brokerIDs = append(brokerIDs, b)
 	}
-	rf.LeftBrokers = strings.Join(left_brokers,",")
+	sort.Slice(brokerIDs, func(i, j int) bool { return brokerIDs[i] < brokerIDs[j] })
+	left_brokers := make([]string, 0, len(brokerIDs))
+	for _, id := range brokerIDs {
+		left_brokers = append(left_brokers, strconv.Itoa(int(id)))
+	}
+	rf.LeftBrokers = strings.Join(left_brokers, ",")
 
 	return nil
 }
 
+// ModifyRfRun 校验 RF 参数并执行目标 topic 的副本因子调整。
 func ModifyRfRun(kafka_servers string, zookeeper_servers string, in_topics string, new_rf_or_new_leaderRack string, is_run bool) error {
 
 	// rf:3|leader_rack:1
-	specific_key := strings.Split(new_rf_or_new_leaderRack, ":")[0]
-	_specific_val := strings.Split(new_rf_or_new_leaderRack, ":")[1]
+	parts := strings.SplitN(new_rf_or_new_leaderRack, ":", 2)
+	if len(parts) != 2 || strings.TrimSpace(parts[0]) == "" || strings.TrimSpace(parts[1]) == "" {
+		return errors.New("修改参数格式必须为 key:value")
+	}
+	specific_key := strings.TrimSpace(parts[0])
+	_specific_val := strings.TrimSpace(parts[1])
+	if specific_key != "rf" {
+		return errors.New("not support key: " + specific_key)
+	}
+	specific_val, err := strconv.ParseInt(_specific_val, 10, 16)
+	if err != nil || specific_val < 2 {
+		return errors.New("new_rf must be an integer between 2 and 32767")
+	}
+	if err := matching.Validate(in_topics); err != nil {
+		return err
+	}
 
-	var err error
 	servers := strings.Split(kafka_servers, ",")
-	AD, err := sarama.NewClusterAdmin(servers, nil)
+	AD, err := kafkaclient.NewAdmin(servers)
 	if err != nil {
 		return err
 	}
@@ -96,15 +124,7 @@ func ModifyRfRun(kafka_servers string, zookeeper_servers string, in_topics strin
 
 		op := &OperateRFs{}
 		op.AD = AD
-		specific_val, err := strconv.Atoi(_specific_val)
-		if err != nil {
-			return err
-		}
 		new_specific_val := int16(specific_val)
-
-		if new_specific_val  < 2 {
-			return errors.New("new_rf must at least 2")
-		}
 
 		op.ZkAddr = zookeeper_servers
 		op.IsRun = is_run

@@ -1,30 +1,51 @@
+// 本文件实现 RF reassignment 计划的确定性副本与日志目录调整。
 package topic
 
 import (
 	"errors"
+	"fmt"
+	"sort"
 )
 
+// OperateTopicRF 保存目标 RF 及其 topic 操作状态。
 type OperateTopicRF struct {
 	OperateTopic
-	NewRF              	   int16
+	NewRF int16
 }
 
-func (rf *OperateTopicRF)new_plan() error {
+// new_plan 校验当前 partition 元数据并生成可重复的 RF 调整计划。
+func (rf *OperateTopicRF) new_plan() error {
+	if rf.NewRF < 2 {
+		return errors.New("new_rf must be at least 2")
+	}
 
 	var new_pp PartitionPlan
-	pattr := []PartitionAttr{}
+	pattr := make([]PartitionAttr, 0, len(rf.oldPP.Partitions))
 	new_pp.Version = rf.oldPP.Version
-	for _, p := range rf.oldPP.Partitions {
+	partitions := append([]PartitionAttr(nil), rf.oldPP.Partitions...)
+	sort.Slice(partitions, func(i, j int) bool {
+		if partitions[i].Topic == partitions[j].Topic {
+			return partitions[i].Partition < partitions[j].Partition
+		}
+		return partitions[i].Topic < partitions[j].Topic
+	})
+	for _, p := range partitions {
 		pa := PartitionAttr{}
 		pa.Topic = p.Topic
 		pa.Partition = p.Partition
 		pa.LogDirs = p.LogDirs
-		gap := rf.NewRF - int16(len(p.Replica))
+		if len(p.LogDirs) != len(p.Replica) {
+			return fmt.Errorf("topic %q partition %d 的 replicas 与 log_dirs 数量不一致", p.Topic, p.Partition)
+		}
+		gap := int(rf.NewRF) - len(p.Replica)
 		//logrus.Debug("gap:", gap)
 		if gap < 0 {
 			// 缩小
-			pa.Replica = p.Replica[0:rf.NewRF]
-			pa.LogDirs = p.LogDirs[0:rf.NewRF]
+			if int(rf.NewRF) > len(p.Replica) {
+				return fmt.Errorf("topic %q partition %d 的副本计划长度无效", p.Topic, p.Partition)
+			}
+			pa.Replica = append([]int32(nil), p.Replica[:int(rf.NewRF)]...)
+			pa.LogDirs = append([]string(nil), p.LogDirs[:int(rf.NewRF)]...)
 		} else if gap > 0 {
 			// 调大
 			left_ava_brokers := []int32{}
@@ -40,16 +61,22 @@ func (rf *OperateTopicRF)new_plan() error {
 					left_ava_brokers = append(left_ava_brokers, id)
 				}
 			}
-			//logrus.Debug("left_ava_brokers:", left_ava_brokers)
-			//logrus.Debug("gap:", gap)
-			new_add_brokers := rf_getN(left_ava_brokers, int(gap))
-			new_brokers := p.Replica
+			sort.Slice(left_ava_brokers, func(i, j int) bool { return left_ava_brokers[i] < left_ava_brokers[j] })
+			if len(left_ava_brokers) < gap {
+				return fmt.Errorf("topic %q partition %d 需要新增 %d 个副本，但只有 %d 个可用 broker", p.Topic, p.Partition, gap, len(left_ava_brokers))
+			}
+			new_add_brokers := left_ava_brokers[:gap]
+			new_brokers := append([]int32(nil), p.Replica...)
 			new_brokers = append(new_brokers, new_add_brokers...)
 			pa.Replica = new_brokers
 
-			new_add_log_dirs := rf_getNStr(p.LogDirs, int(gap))
-			new_log_dirs := p.LogDirs
-			new_log_dirs = append(new_log_dirs, new_add_log_dirs...)
+			if len(p.LogDirs) == 0 {
+				return fmt.Errorf("topic %q partition %d 没有可沿用的 log_dirs", p.Topic, p.Partition)
+			}
+			new_log_dirs := append([]string(nil), p.LogDirs...)
+			for i := 0; i < gap; i++ {
+				new_log_dirs = append(new_log_dirs, p.LogDirs[i%len(p.LogDirs)])
+			}
 			pa.LogDirs = new_log_dirs
 
 		} else {
@@ -61,5 +88,3 @@ func (rf *OperateTopicRF)new_plan() error {
 	rf.newPP = new_pp
 	return nil
 }
-
-

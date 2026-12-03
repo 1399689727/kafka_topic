@@ -10,6 +10,7 @@
 - [系统规格](specs/system-baseline.md)：目标用户、功能需求、命令接口、限制与验收条件。
 - [技术设计](design.md)：模块划分、依赖关系、核心操作流程和数据结构。
 - [差距与后续工作](tasks.md)：当前发现的风险、待澄清项和建议的实现顺序。
+- [完整重构计划](refactor-plan.md)：重构范围、兼容原则、实施阶段、验收标准和工期估算。
 
 ## 当前基线
 
@@ -18,9 +19,9 @@
 | 语言与版本 | Go；`go.mod` 声明 Go 1.17 |
 | 主要依赖 | Shopify Sarama、Kingpin、Logrus |
 | Kafka 管理接口 | Kafka Admin API；broker/topic reassignment 另调用 Kafka shell 脚本 |
-| 操作模式 | topic/broker/RF 命令提供 `--run`；不传时不执行变更 |
+| 操作模式 | topic/broker/RF 命令提供 `--run`；topic 默认不变更，broker/RF 默认生成计划文件但不执行 |
 | CodeGraph | 已初始化；16 个文件、203 个节点、438 条关系（13 Go、3 XML） |
-| 文档状态 | 初版现状规格；尚未有变更提案、实现计划或集成验证记录 |
+| 文档状态 | SDD 重构计划已实施；本地单元测试通过，真实集群验收未执行 |
 
 ## SDD 工作约定
 

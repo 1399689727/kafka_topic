@@ -1,3 +1,4 @@
+// Package logger 初始化 logrus 并提供项目统一的日志级别函数。
 package logger
 
 import (
@@ -17,7 +18,7 @@ const (
 	Blue   = "\033[34m"
 )
 
-// CustomFormatter 定义一个自定义的日志格式化器
+// CustomFormatter 定义一个按日志级别添加 ANSI 颜色的格式化器。
 type CustomFormatter struct {
 	logrus.TextFormatter
 }
@@ -41,6 +42,7 @@ func (f *CustomFormatter) Format(entry *logrus.Entry) ([]byte, error) {
 	}
 }
 
+// init 将全局 logger 初始化为向标准输出写入的默认实例。
 func init() {
 
 	Log = logrus.New()

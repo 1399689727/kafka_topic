@@ -1,38 +1,52 @@
+// Package topics 查询 Kafka topic 元数据并执行 topic 管理操作。
 package topics
 
 import (
+	"context"
 	"fmt"
 	"github.com/Shopify/sarama"
+	"kafka_topic/kafkaclient"
 	"kafka_topic/logger"
+	"kafka_topic/matching"
 	"kafka_topic/prettyjson"
+	"kafka_topic/retry"
 	"kafka_topic/topic"
-	"regexp"
 	"sort"
 	"strings"
 )
 
-
-
+// Topics 保存 topic 查询所需的 Admin 客户端、匹配条件和结果。
 type Topics struct {
-	AD 				    sarama.ClusterAdmin
-	AllTP 			    map[string]*topic.Topic
-	InputTopicStr		string                  // 希望输入的修改
-	ExistTP 			map[string]*topic.Topic // 希望输入的修改中，哪些是存在的
-	NotExistTP			[]string	            // 希望输入的修改中，哪些是不存在的
-	IsDetail			bool
+	AD            sarama.ClusterAdmin
+	AllTP         map[string]*topic.Topic
+	InputTopicStr string                  // 希望输入的修改
+	ExistTP       map[string]*topic.Topic // 希望输入的修改中，哪些是存在的
+	NotExistTP    []string                // 希望输入的修改中，哪些是不存在的
+	IsDetail      bool
 }
 
-
-func (ts *Topics)GetAllTopics() error {
+// GetAllTopics 读取 topic 概要和各 partition 的元数据。
+func (ts *Topics) GetAllTopics() error {
 
 	all_topics := map[string]*topic.Topic{}
 	//_all_topics := []string{}
-	topic_map, err := ts.AD.ListTopics()
+	var topic_map map[string]sarama.TopicDetail
+	err := retry.Do(context.Background(), "列出 topics", func() error {
+		var callErr error
+		topic_map, callErr = ts.AD.ListTopics()
+		return callErr
+	})
 	if err != nil {
 		return err
 	}
 
-	for topic_, detail := range topic_map {
+	topic_names := make([]string, 0, len(topic_map))
+	for name := range topic_map {
+		topic_names = append(topic_names, name)
+	}
+	sort.Strings(topic_names)
+	for _, topic_ := range topic_names {
+		detail := topic_map[topic_]
 
 		t := &topic.Topic{}
 		t.TopicName = topic_
@@ -44,9 +58,20 @@ func (ts *Topics)GetAllTopics() error {
 		logger.Debug("topic:", topic_)
 
 		t_pm := map[int32]*topic.PartitionMetadata{}
-		meta, err := ts.AD.DescribeTopics(strings.Split(topic_, ","))
+		var meta []*sarama.TopicMetadata
+		err := retry.Do(context.Background(), "查询 topic 分区元数据", func() error {
+			var callErr error
+			meta, callErr = ts.AD.DescribeTopics([]string{topic_})
+			return callErr
+		})
 		if err != nil {
 			return err
+		}
+		if len(meta) == 0 {
+			return fmt.Errorf("topic %q has no metadata", topic_)
+		}
+		if meta[0].Err != sarama.ErrNoError {
+			return fmt.Errorf("describe topic %q: %v", topic_, meta[0].Err)
 		}
 
 		for _, part_meta := range meta[0].Partitions {
@@ -66,7 +91,8 @@ func (ts *Topics)GetAllTopics() error {
 	return err
 }
 
-func (ts *Topics)GetPrint() error {
+// GetPrint 按 topic 名称和 partition ID 排序输出查询结果。
+func (ts *Topics) GetPrint() error {
 
 	f := prettyjson.NewFormatter()
 	f.Indent = 0
@@ -93,7 +119,13 @@ func (ts *Topics)GetPrint() error {
 		fmt.Println(string(s))
 
 		if ts.IsDetail {
-			for _, v := range ts.ExistTP[t].PMs {
+			partition_ids := make([]int32, 0, len(ts.ExistTP[t].PMs))
+			for id := range ts.ExistTP[t].PMs {
+				partition_ids = append(partition_ids, id)
+			}
+			sort.Slice(partition_ids, func(i, j int) bool { return partition_ids[i] < partition_ids[j] })
+			for _, id := range partition_ids {
+				v := ts.ExistTP[t].PMs[id]
 				s, _ := f.Marshal(v)
 				fmt.Println(string(s))
 			}
@@ -103,14 +135,17 @@ func (ts *Topics)GetPrint() error {
 	return nil
 }
 
-// 默认支持：fuzzy search
-func (ts *Topics)AnalyzeInputTopics() error {
+// AnalyzeInputTopics 查询 topics 并按星号通配符筛选结果。
+func (ts *Topics) AnalyzeInputTopics() error {
 
 	var err error
 	if err = ts.GetAllTopics(); err != nil {
 		return err
 	}
-	ts.ExistTP = FuzzySearch(ts.InputTopicStr, ts.AllTP)
+	ts.ExistTP, err = FuzzySearch(ts.InputTopicStr, ts.AllTP)
+	if err != nil {
+		return err
+	}
 	logger.Info("noExistTopics:", ts.NotExistTP)
 	if err = ts.GetPrint(); err != nil {
 		return err
@@ -119,39 +154,35 @@ func (ts *Topics)AnalyzeInputTopics() error {
 	return nil
 }
 
-func FuzzySearch(in_topics_str string, all_topics map[string]*topic.Topic) map[string]*topic.Topic {
-
-	exist_topic := map[string]*topic.Topic{}
-	for _, t := range strings.Split(in_topics_str, ",") {
-		new_input := strings.ReplaceAll(t, "*", "(.*)")
-		if len(t) != len(new_input) {
-			// Fuzzy
-			r, _ := regexp.Compile(new_input)
-			// tps.ATP
-			for at, attr := range all_topics {
-				if len(r.FindString(at)) > 0 {
-					exist_topic[at] = attr
-				}
-			}
-
-		} else {
-			if attr, ok := all_topics[t]; ok {
-				exist_topic[t] = attr
-			}
-		}
+// FuzzySearch 使用共享匹配器按精确名称或星号通配符筛选 topic。
+func FuzzySearch(in_topics_str string, all_topics map[string]*topic.Topic) (map[string]*topic.Topic, error) {
+	candidates := make([]string, 0, len(all_topics))
+	for name := range all_topics {
+		candidates = append(candidates, name)
 	}
-	return exist_topic
+	names, err := matching.Names(in_topics_str, candidates)
+	if err != nil {
+		return nil, err
+	}
+	exist_topic := make(map[string]*topic.Topic, len(names))
+	for _, name := range names {
+		exist_topic[name] = all_topics[name]
+	}
+	return exist_topic, nil
 }
 
+// QueryTopicsRun 创建 Kafka 管理客户端并查询指定的 topic。
 func QueryTopicsRun(kafka_servers string, query_topics string, isDetail bool) (Topics, error) {
-
 
 	var err error
 	ts := Topics{}
+	if err = matching.Validate(query_topics); err != nil {
+		return ts, err
+	}
 	servers := strings.Split(kafka_servers, ",")
 	ts.IsDetail = isDetail
 	ts.InputTopicStr = query_topics
-	ts.AD, err = sarama.NewClusterAdmin(servers, nil)
+	ts.AD, err = kafkaclient.NewAdmin(servers)
 	if err != nil {
 		return ts, err
 	}
@@ -162,6 +193,5 @@ func QueryTopicsRun(kafka_servers string, query_topics string, isDetail bool) (T
 	}
 
 	return ts, nil
-
 
 }

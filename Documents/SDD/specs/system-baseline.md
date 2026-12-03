@@ -8,7 +8,7 @@
 
 - 用户：需要查询 Kafka 元数据，或批量维护 topic、分区和副本分配的运维人员。
 - 输入：Kafka bootstrap server 地址列表（逗号分隔）；部分 broker/RF 操作还要求 ZooKeeper 地址和 Kafka 脚本环境。
-- 依赖：Sarama ClusterAdmin；broker 迁移/RF 操作要求从进程当前工作目录可执行 `./kafka-reassign-partitions.sh`。
+- 依赖：Sarama ClusterAdmin；broker 迁移/RF 操作默认使用 `./kafka-reassign-partitions.sh`，也可通过 `KAFKA_REASSIGN_SCRIPT` 配置。
 - 当前版本信息：`go.mod` 为 Go 1.17，模块名 `kafka_topic`。
 
 ## 3. 功能需求（现状）
@@ -19,7 +19,7 @@
 
 ### FR-02 查询 topics
 
-`query_topics <kafka_servers> <topics>` 查询 topic 概要。输入支持逗号分隔的名称和 `*` 模糊匹配；`*` 被转换为正则表达式片段。查询详情命令 `desc_topics` 还输出分区 leader、replicas、ISR、offline replicas 等元数据。
+`query_topics <kafka_servers> <topics>` 查询 topic 概要。输入支持逗号分隔名称和 `*` 通配符；其他字符按字面匹配。查询详情 `desc_topics` 还输出分区 leader、replicas、ISR、offline replicas 等元数据。
 
 ### FR-03 创建 topics
 
@@ -48,7 +48,7 @@
 
 ### FR-08 修改副本因子
 
-`modify_topics_rf <kafka_servers> <zookeeper_servers> <topics|pattern> rf:<数量> [--run]` 通过 reassignment 修改匹配 topic 的副本数。当前实现拒绝小于 2 的目标值；`leader_rack` 等其他 key 不支持。
+`modify_topics_rf <kafka_servers> <zookeeper_servers> <topics|pattern> rf:<数量> [--run]` 通过 reassignment 修改匹配 topic 的副本数。实现拒绝小于 2 的目标值；其他 key 不支持。
 
 ### FR-09 查询 consumer groups
 
@@ -57,17 +57,17 @@
 ## 4. 重要行为与边界
 
 - `--run` 缺省为 false。topic 变更操作在该模式下只读取和打印匹配到的现状；broker/RF reassignment 操作仍会生成旧计划和新计划 JSON 文件，然后跳过执行。
-- reassignment 计划文件命名为 `topic_<topic>.json` 和 `topic_new_<topic>.json`，写在进程当前工作目录。
+- reassignment 计划文件命名为 `topic_<topic>.json` 和 `topic_new_<topic>.json`，默认写在进程当前工作目录，可配置计划目录；同名文件覆盖。
+- verify 每 5 秒轮询，最长 10 分钟后返回超时错误；脚本通过参数数组启动，不经过 shell。
+- Sarama 客户端由统一配置构造，支持可选 TLS/SASL；远程操作失败后等待 3 秒重试一次。
 - 命令错误由入口记录并以非零状态退出。
-- topic 查询的模糊匹配来自用户输入直接构造正则表达式；当前没有对正则元字符进行转义。
-- Kafka shell 命令通过 shell 字符串构造并执行；脚本路径、地址和 topic 字符串来自运行参数/数据。
-- broker 查询和 reassignment 的集合遍历依赖 Go map，输出顺序不保证稳定。
-- README 中部分旧命令名与当前 Kingpin 命令名不一致；本规格以 `main.go` 当前注册的命令为准。
+- 查询和计划输出按稳定顺序排序，formatter 错误会返回调用方。
+- README 使用 `main.go` 当前注册的命令名。
 
 ## 5. 非功能需求（目标约束与现状）
 
-- 远程调用需遵守首次失败等待 3 秒后重试一次的仓库约束；当前实现未见统一重试包装。
-- 外部脚本调用应有明确超时、错误输出和退出状态处理；当前 reassignment verify 轮询没有超时。
+- 远程调用首次失败等待 3 秒后重试一次。
+- 外部脚本调用有进程 context；verify 总时限 10 分钟。
 - 有副作用的操作需让用户能确认目标 topic、broker 和生成计划；当前 broker/RF 命令会打印计划对象，但未提供统一的结构化确认摘要。
 - 操作产生的计划文件当前使用相对路径，需在文档与运维流程中明确工作目录。
 
@@ -80,4 +80,4 @@
 5. reassignment 计划包含目标 topic 的 partition、replicas 和 log_dirs，并可供 Kafka 脚本读取。
 6. 错误场景需覆盖不支持的属性 key、无效 RF、不可用 broker 数量不足、外部脚本失败及验证未完成等情况。
 
-> 以上为后续验证的验收标准；本次仅进行静态代码分析，没有运行测试或连接 Kafka 集群。
+> 本地单元测试已运行并通过；未连接 Kafka/ZooKeeper，因此真实集群与脚本兼容仍未验收。

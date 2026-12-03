@@ -1,4 +1,4 @@
-// Package prettyjson provides JSON pretty print.
+// Package prettyjson 提供带颜色配置和稳定键顺序的 JSON 格式化功能。
 package prettyjson
 
 import (
@@ -12,7 +12,7 @@ import (
 	"github.com/fatih/color"
 )
 
-// Formatter is a struct to format JSON data. `color` is github.com/fatih/color: https://github.com/fatih/color
+// Formatter 保存 JSON 颜色、缩进和字符串长度等格式选项。
 type Formatter struct {
 	// JSON key color. Default is `color.New(color.FgBlue, color.Bold)`.
 	KeyColor *color.Color
@@ -43,7 +43,7 @@ type Formatter struct {
 	Newline string
 }
 
-// NewFormatter returns a new formatter with following default values.
+// NewFormatter 返回使用默认颜色、缩进和换行设置的 formatter。
 func NewFormatter() *Formatter {
 	return &Formatter{
 		KeyColor:        color.New(color.FgBlue, color.Bold),
@@ -58,7 +58,7 @@ func NewFormatter() *Formatter {
 	}
 }
 
-// Marshal marshals and formats JSON data.
+// Marshal 将 Go 值编码为 JSON 并按 formatter 设置格式化。
 func (f *Formatter) Marshal(v interface{}) ([]byte, error) {
 	data, err := json.Marshal(v)
 	if err != nil {
@@ -68,7 +68,7 @@ func (f *Formatter) Marshal(v interface{}) ([]byte, error) {
 	return f.Format(data)
 }
 
-// Format formats JSON string.
+// Format 解码 JSON 文本并按 formatter 设置重新格式化。
 func (f *Formatter) Format(data []byte) ([]byte, error) {
 	var v interface{}
 	decoder := json.NewDecoder(bytes.NewReader(data))
@@ -80,6 +80,7 @@ func (f *Formatter) Format(data []byte) ([]byte, error) {
 	return []byte(f.pretty(v, 1)), nil
 }
 
+// sprintfColor 使用指定颜色或普通格式化生成字符串。
 func (f *Formatter) sprintfColor(c *color.Color, format string, args ...interface{}) string {
 	if f.DisabledColor || c == nil {
 		return fmt.Sprintf(format, args...)
@@ -87,6 +88,7 @@ func (f *Formatter) sprintfColor(c *color.Color, format string, args ...interfac
 	return c.SprintfFunc()(format, args...)
 }
 
+// sprintColor 使用指定颜色或普通字符串格式化生成结果。
 func (f *Formatter) sprintColor(c *color.Color, s string) string {
 	if f.DisabledColor || c == nil {
 		return fmt.Sprint(s)
@@ -94,6 +96,7 @@ func (f *Formatter) sprintColor(c *color.Color, s string) string {
 	return c.SprintFunc()(s)
 }
 
+// pretty 根据值类型递归生成格式化后的 JSON 字符串。
 func (f *Formatter) pretty(v interface{}, depth int) string {
 	switch val := v.(type) {
 	case string:
@@ -115,6 +118,7 @@ func (f *Formatter) pretty(v interface{}, depth int) string {
 	return ""
 }
 
+// processString 截断并编码 JSON 字符串值，再应用字符串颜色。
 func (f *Formatter) processString(s string) string {
 	r := []rune(s)
 	if f.StringMaxLength != 0 && len(r) >= f.StringMaxLength {
@@ -131,6 +135,7 @@ func (f *Formatter) processString(s string) string {
 	return f.sprintColor(f.StringColor, s)
 }
 
+// processMap 按键排序并递归格式化 JSON 对象。
 func (f *Formatter) processMap(m map[string]interface{}, depth int) string {
 	if len(m) == 0 {
 		return "{}"
@@ -168,6 +173,7 @@ func (f *Formatter) processMap(m map[string]interface{}, depth int) string {
 	return fmt.Sprintf("{%s%s%s%s}", f.Newline, strings.Join(rows, ","+f.Newline), f.Newline, currentIndent)
 }
 
+// processArray 按当前缩进和换行设置递归格式化 JSON 数组。
 func (f *Formatter) processArray(a []interface{}, depth int) string {
 	if len(a) == 0 {
 		return "[]"
@@ -185,16 +191,17 @@ func (f *Formatter) processArray(a []interface{}, depth int) string {
 	return fmt.Sprintf("[%s%s%s%s]", f.Newline, strings.Join(rows, ","+f.Newline), f.Newline, currentIndent)
 }
 
+// generateIndent 根据层级和缩进设置生成空格。
 func (f *Formatter) generateIndent(depth int) string {
 	return strings.Repeat(" ", f.Indent*depth)
 }
 
-// Marshal JSON data with default options.
+// Marshal 使用默认 formatter 编码并格式化 JSON 数据。
 func Marshal(v interface{}) ([]byte, error) {
 	return NewFormatter().Marshal(v)
 }
 
-// Format JSON string with default options.
+// Format 使用默认 formatter 格式化 JSON 文本。
 func Format(data []byte) ([]byte, error) {
 	return NewFormatter().Format(data)
 }

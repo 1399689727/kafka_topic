@@ -1,31 +1,38 @@
+// Package topics_reassign 编排 broker 迁移及其 topic 计划。
 package topics_reassign
 
 import (
 	"errors"
-	"github.com/Shopify/sarama"
+	"fmt"
+	"kafka_topic/kafkaclient"
 	"kafka_topic/logger"
+	"kafka_topic/matching"
 	"kafka_topic/topic"
 	"kafka_topic/topics"
+	"sort"
 	"strconv"
 	"strings"
 )
 
-
-// add brokers
+// AddBrokers 保存新增 broker 时的 topic 迁移状态。
 type AddBrokers struct {
 	OperateBrokers
 }
 
-func (ab *AddBrokers)AnalyzeInputTopics() error {
+// AnalyzeInputTopics 按输入的 topic 精确或通配匹配结果构造迁移计划。
+func (ab *AddBrokers) AnalyzeInputTopics() error {
 
 	var err error
 	if err = ab.GetAllTopics(); err != nil {
 		return err
 	}
 	if ab.InputTopicStr == "*" {
-	    ab.ExistTP = ab.AllTP
+		ab.ExistTP = ab.AllTP
 	} else {
-		ab.ExistTP = topics.FuzzySearch(ab.InputTopicStr, ab.AllTP)
+		ab.ExistTP, err = topics.FuzzySearch(ab.InputTopicStr, ab.AllTP)
+		if err != nil {
+			return err
+		}
 	}
 	logger.Info("noExistTopics:", ab.NotExistTP)
 
@@ -44,29 +51,42 @@ func (ab *AddBrokers)AnalyzeInputTopics() error {
 
 }
 
-func (ab *AddBrokers)AnalyzeBroker() error {
+// AnalyzeBroker 读取所有 broker 并按 ID 排序构造目标列表。
+func (ab *AddBrokers) AnalyzeBroker() error {
 	// 所有的brokers都可用
 	// 哪些topics需要迁移，可支持部分/全量topic
 	brokers, err := ab.GetAllBrokers()
 	if err != nil {
 		return err
 	}
-	left_brokers := []string{}
+	brokerIDs := make([]int32, 0, len(brokers))
 	for b, _ := range brokers {
-		left_brokers = append(left_brokers, strconv.Itoa(int(b)))
+		brokerIDs = append(brokerIDs, b)
+	}
+	sort.Slice(brokerIDs, func(i, j int) bool { return brokerIDs[i] < brokerIDs[j] })
+	left_brokers := make([]string, 0, len(brokerIDs))
+	for _, brokerID := range brokerIDs {
+		left_brokers = append(left_brokers, strconv.Itoa(int(brokerID)))
 	}
 	// 所有的brokers都可用；
-	ab.LeftBrokers = strings.Join(left_brokers,",")
+	ab.LeftBrokers = strings.Join(left_brokers, ",")
 
 	return nil
 }
 
+// AddBrokersRun 校验参数、创建客户端并执行新增 broker 迁移用例。
 func AddBrokersRun(kafka_servers string, add_topics string, zookeeper_servers string, is_run bool) error {
+	if err := matching.Validate(add_topics); err != nil {
+		return err
+	}
+	if strings.TrimSpace(zookeeper_servers) == "" {
+		return errors.New("zookeeper server 地址不能为空")
+	}
 
 	var err error
 	servers := strings.Split(kafka_servers, ",")
 	db := &AddBrokers{}
-	db.AD, err = sarama.NewClusterAdmin(servers, nil)
+	db.AD, err = kafkaclient.NewAdmin(servers)
 	if err != nil {
 		logger.Error(err.Error())
 		return err
@@ -85,14 +105,15 @@ func AddBrokersRun(kafka_servers string, add_topics string, zookeeper_servers st
 
 }
 
-// drop brokers，就需要修复topics的各种问题
+// DropBrokers 保存删除 broker 时需要修复的 topic 和 broker 状态。
 type DropBrokers struct {
 	OperateBrokers
-	DeleteBrokerStr		   string
-	DeleteBrokers 		   map[int32]bool
+	DeleteBrokerStr string
+	DeleteBrokers   map[int32]bool
 }
 
-func (db *DropBrokers)AnalyzeBroker() (err error) {
+// AnalyzeBroker 解析待删除 broker 并计算剩余目标 broker 列表。
+func (db *DropBrokers) AnalyzeBroker() (err error) {
 
 	// 输入删除的brokers，计算可用的broker(all brokers - delete broker)
 	// 获取需要调整的topics(包含delete broker的topics)
@@ -103,20 +124,18 @@ func (db *DropBrokers)AnalyzeBroker() (err error) {
 	// 获取真实存在的待删除brokers map
 	delete_brokers_map := map[int32]bool{}
 	left_brokers := []string{}
-	for _, delete_broker := range strings.Split(db.DeleteBrokerStr, ",") {
-		_db, err :=  strconv.ParseInt(delete_broker, 10, 64)
-		if err != nil {
-			return err
-		}
-		//logrus.Info(db)
-		db_32 := int32(_db)
+	deleteBrokerIDs, err := parseBrokerIDs(db.DeleteBrokerStr)
+	if err != nil {
+		return err
+	}
+	for _, db_32 := range deleteBrokerIDs {
 		_, ok := brokers[db_32]
 		// 当前存在的brokers被删除
 		if ok {
-			delete_brokers_map[int32(_db)] = true
+			delete_brokers_map[db_32] = true
 		} else {
 			// 20230215 bug fix，修复broker已经删掉，但是topics里面存在的；
-			delete_brokers_map[int32(_db)] = false
+			delete_brokers_map[db_32] = false
 		}
 
 	}
@@ -127,20 +146,29 @@ func (db *DropBrokers)AnalyzeBroker() (err error) {
 	logger.Info("delete_brokers_map:", delete_brokers_map)
 
 	// 获取计划保留的brokers slice
-	for id, _ := range brokers {
+	leftBrokerIDs := make([]int32, 0, len(brokers))
+	for id := range brokers {
 		_, ok := db.DeleteBrokers[id]
 		if !ok {
-			left_brokers = append(left_brokers, strconv.Itoa(int(id)))
+			leftBrokerIDs = append(leftBrokerIDs, id)
 		}
 	}
+	sort.Slice(leftBrokerIDs, func(i, j int) bool { return leftBrokerIDs[i] < leftBrokerIDs[j] })
+	if len(leftBrokerIDs) == 0 {
+		return errors.New("至少需要保留一个 broker 才能迁移 topic 副本")
+	}
+	for _, id := range leftBrokerIDs {
+		left_brokers = append(left_brokers, strconv.Itoa(int(id)))
+	}
 	// 已经存在的broker
-	db.LeftBrokers = strings.Join(left_brokers,",")
+	db.LeftBrokers = strings.Join(left_brokers, ",")
 
 	return nil
 
 }
 
-func (db *DropBrokers)AnalyzeInputTopics() error {
+// AnalyzeInputTopics 筛选包含待删除副本且可迁移的 topics。
+func (db *DropBrokers) AnalyzeInputTopics() error {
 
 	var err error
 	if err = db.GetAllTopics(); err != nil {
@@ -150,7 +178,7 @@ func (db *DropBrokers)AnalyzeInputTopics() error {
 	if db.InputTopicStr == "*" {
 		db.ExistTP = db.AllTP
 	} else {
-		errors.New("not suppport")
+		return errors.New("drop broker currently requires '*' as the topic selector")
 	}
 
 	logger.Info("noExistTopics:", db.NotExistTP)
@@ -179,12 +207,19 @@ func (db *DropBrokers)AnalyzeInputTopics() error {
 	return nil
 }
 
+// DropBrokersRun 校验参数、创建客户端并执行删除 broker 前的迁移用例。
 func DropBrokersRun(kafka_servers string, delete_brokers string, zookeeper_servers string, is_run bool) error {
+	if _, err := parseBrokerIDs(delete_brokers); err != nil {
+		return err
+	}
+	if strings.TrimSpace(zookeeper_servers) == "" {
+		return errors.New("zookeeper server 地址不能为空")
+	}
 
 	var err error
 	servers := strings.Split(kafka_servers, ",")
 	db := &DropBrokers{}
-	db.AD, err = sarama.NewClusterAdmin(servers, nil)
+	db.AD, err = kafkaclient.NewAdmin(servers)
 	if err != nil {
 		return err
 	}
@@ -201,4 +236,28 @@ func DropBrokersRun(kafka_servers string, delete_brokers string, zookeeper_serve
 
 }
 
-
+// parseBrokerIDs 解析逗号分隔的 broker ID，并校验范围、空项和重复项。
+// parseBrokerIDs 解析逗号分隔的 broker ID，并校验范围、空项和重复项。
+func parseBrokerIDs(input string) ([]int32, error) {
+	parts := strings.Split(input, ",")
+	ids := make([]int32, 0, len(parts))
+	seen := make(map[int32]struct{}, len(parts))
+	for _, part := range parts {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			return nil, errors.New("broker ID 不能为空")
+		}
+		value, err := strconv.ParseInt(part, 10, 32)
+		if err != nil || value < 0 {
+			return nil, fmt.Errorf("无效 broker ID %q", part)
+		}
+		id := int32(value)
+		if _, exists := seen[id]; exists {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	return ids, nil
+}
