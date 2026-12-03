@@ -48,6 +48,7 @@ rf调整的是topic中partition的副本数
 
 ## 例子
 
+``` 
 查看所有brokers
 ./kafka_topics query_brokers 10.9.10.18:9092
 创建topics
@@ -130,25 +131,7 @@ screener-index  7          1261            1261            0               consu
 screener-index  0          1645            1645            0               consumer-select1234-1-1af54f2f-5221-4213-83cd-645f0b1405e0 /10.244.237.212 consumer-select1234-1
 
 
-
-
-	group := "my-group"
-	topic := "my-topic"
-	partition := int32(0)
-	expectedOffset := int64(0)
-
-	admin, err := NewClusterAdmin([]string{seedBroker.Addr()}, config)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	response, err := admin.ListConsumerGroupOffsets(group, map[string][]int32{
-		topic: {0},
-	})
-	if err != nil {
-		t.Fatalf("ListConsumerGroupOffsets failed with error %v", err)
-	}
-
+```
 
 ## 编译
 
