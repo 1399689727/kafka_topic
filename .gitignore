@@ -1,0 +1,22 @@
+# Go 编译产物：go build main.go 默认生成的 main，以及项目发布二进制。
+/main
+/kafka_topics
+/test02/kafka_topics
+*.exe
+*.test
+
+# Kafka reassignment 运行时生成的计划文件；保留仓库中的示例计划文件。
+topic_*.json
+!topic.json
+!topic_test0002.json
+topic_new_*.json
+
+# CodeGraph 本地索引数据较大且可重新生成，只保留其自身的忽略规则文件。
+.codegraph/*
+!.codegraph/.gitignore
+
+# macOS 与编辑器临时文件。
+.DS_Store
+*.swp
+*.swo
+*~
