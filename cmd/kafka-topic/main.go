@@ -3,8 +3,6 @@ package main
 
 import (
 	"fmt"
-	"github.com/alecthomas/kingpin/v2"
-	"github.com/sirupsen/logrus"
 	"kafka_topic/internal/adapters/kafkaclient"
 	"kafka_topic/internal/adapters/reassignmentio"
 	"kafka_topic/internal/app/consumergroups"
@@ -12,6 +10,9 @@ import (
 	"kafka_topic/internal/app/topics"
 	"kafka_topic/internal/platform/logger"
 	"os"
+
+	"github.com/alecthomas/kingpin/v2"
+	"github.com/sirupsen/logrus"
 )
 
 var (
@@ -20,26 +21,24 @@ var (
 	broker_list          = app.Command("query_brokers", "broker list.")
 	broker_kafka_servers = broker_list.Arg("kafka_servers", "172.30.65.67:9092").Required().String()
 
-	add_broker            = app.Command("add_broker", "add brokers.")
-	add_kafka_servers     = add_broker.Arg("kafka_servers", "172.30.65.67:9092").Required().String()
-	add_zookeeper_servers = add_broker.Arg("zookeeper_servers", "172.30.65.67:2181").Required().String()
-	add_topics            = add_broker.Arg("topics", "test,test001|*").Required().String()
-	add_is_run            = add_broker.Flag("run", "true|false").Bool()
+	rebalanceTopicReplicasAfterBrokerAddition = app.Command("rebalance_topic_replicas_after_broker_addition", "rebalance selected topic replicas after adding brokers; keep the current RF.")
+	addKafkaServers                           = rebalanceTopicReplicasAfterBrokerAddition.Arg("kafka_servers", "172.30.65.67:9092").Required().String()
+	addZookeeperServers                       = rebalanceTopicReplicasAfterBrokerAddition.Arg("zookeeper_servers", "172.30.65.67:2181").Required().String()
+	addTopics                                 = rebalanceTopicReplicasAfterBrokerAddition.Arg("topics", "test,test001|*").Required().String()
+	addIsRun                                  = rebalanceTopicReplicasAfterBrokerAddition.Flag("run", "true|false").Bool()
 
-	delete_broker            = app.Command("drop_broker", "drop brokers.")
-	delete_kafka_servers     = delete_broker.Arg("kafka_servers", "172.30.65.67:9092").Required().String()
-	delete_zookeeper_servers = delete_broker.Arg("zookeeper_servers", "172.30.65.67:2181").Required().String()
-	delete_brokers           = delete_broker.Arg("drop_brokers_servers", "2,3,4").Required().String()
-	delete_is_run            = delete_broker.Flag("run", "true|false").Bool()
+	repairTopicReplicasForBrokerRemoval = app.Command("repair_topic_replicas_for_broker_removal", "repair affected topic replicas before broker removal; keep the current RF.")
+	removeKafkaServers                  = repairTopicReplicasForBrokerRemoval.Arg("kafka_servers", "172.30.65.67:9092").Required().String()
+	removeZookeeperServers              = repairTopicReplicasForBrokerRemoval.Arg("zookeeper_servers", "172.30.65.67:2181").Required().String()
+	brokerIDsToRemove                   = repairTopicReplicasForBrokerRemoval.Arg("broker_ids_to_remove", "2,3,4").Required().String()
+	removeIsRun                         = repairTopicReplicasForBrokerRemoval.Flag("run", "true|false").Bool()
 
-	// 修改topic的replication factor或者leader rack
-	// leader rack： 这个调整没有价值，因为kafka默认会rebalance，如果关掉rebalance会导致broker挂掉后，leader无法选举
-	modify_specific                   = app.Command("modify_topics_rf", "modify replication factor or control rack for topics")
-	modify_specific_kafka_servers     = modify_specific.Arg("kafka_servers", "172.30.65.67:9092").Required().String()
-	modify_specific_zookeeper_servers = modify_specific.Arg("zookeeper_servers", "172.30.65.67:2181").Required().String()
-	modify_specific_topics            = modify_specific.Arg("topics", "test,test001").Required().String()
-	modify_specific_new               = modify_specific.Arg("specific_new", "rf:3").Required().String()
-	modify_specific_run               = modify_specific.Flag("run", "true|false").Bool()
+	adjustTopicsRF     = app.Command("adjust_topics_rf", "change the replication factor of selected topics.")
+	rfKafkaServers     = adjustTopicsRF.Arg("kafka_servers", "172.30.65.67:9092").Required().String()
+	rfZookeeperServers = adjustTopicsRF.Arg("zookeeper_servers", "172.30.65.67:2181").Required().String()
+	rfTopics           = adjustTopicsRF.Arg("topics", "test,test001").Required().String()
+	targetRF           = adjustTopicsRF.Arg("rf_spec", "rf:3").Required().String()
+	rfIsRun            = adjustTopicsRF.Flag("run", "true|false").Bool()
 
 	create                = app.Command("create_topics", "create topics.")
 	create_kafka_servers  = create.Arg("kafka_servers", "172.30.65.67:9092").Required().String()
@@ -99,17 +98,20 @@ func main() {
 	case broker_list.FullCommand():
 		err = reassignment.QueryBrokersRun(kafkaclient.NewAdmin, *broker_kafka_servers)
 
-	case delete_broker.FullCommand():
+		// DROP：计划下线 broker 前修复受影响 topic 的副本分配，保持原 RF；run=true 时执行。
+	case repairTopicReplicasForBrokerRemoval.FullCommand():
 
-		err = reassignment.DropBrokersRun(kafkaclient.NewAdmin, reassignmentio.Local{}, *delete_kafka_servers, *delete_brokers, *delete_zookeeper_servers, *delete_is_run)
+		err = reassignment.RepairTopicReplicasForBrokerRemovalRun(kafkaclient.NewAdmin, reassignmentio.LocalAdapter{}, *removeKafkaServers, *brokerIDsToRemove, *removeZookeeperServers, *removeIsRun)
 
-	case add_broker.FullCommand():
+		// ADD：新增 broker 后重平衡指定 topic 的副本分配，保持原 RF；run=true 时执行。
+	case rebalanceTopicReplicasAfterBrokerAddition.FullCommand():
 
-		err = reassignment.AddBrokersRun(kafkaclient.NewAdmin, reassignmentio.Local{}, *add_kafka_servers, *add_topics, *add_zookeeper_servers, *add_is_run)
+		err = reassignment.RebalanceTopicReplicasAfterBrokerAdditionRun(kafkaclient.NewAdmin, reassignmentio.LocalAdapter{}, *addKafkaServers, *addTopics, *addZookeeperServers, *addIsRun)
 
-	case modify_specific.FullCommand():
+		// RF：按指定 topic 和目标 RF 修改副本数；目标 RF 至少为 2。
+	case adjustTopicsRF.FullCommand():
 
-		err = reassignment.ModifyRfRun(kafkaclient.NewAdmin, reassignmentio.Local{}, *modify_specific_kafka_servers, *modify_specific_zookeeper_servers, *modify_specific_topics, *modify_specific_new, *modify_specific_run)
+		err = reassignment.AdjustTopicsRFRun(kafkaclient.NewAdmin, reassignmentio.LocalAdapter{}, *rfKafkaServers, *rfZookeeperServers, *rfTopics, *targetRF, *rfIsRun)
 
 	// topic
 	case create.FullCommand():

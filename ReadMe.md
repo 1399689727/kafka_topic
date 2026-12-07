@@ -21,12 +21,13 @@ Linux 构建方式见 [构建说明](Documents/build.md)。当前命令入口位
 ./kafka_topics modify_topics_attr <kafka_servers> 'topic-a' 'partition:12' [--run]
 ./kafka_topics modify_topics_attr <kafka_servers> 'topic-a' 'retention_ms:86400000' [--run]
 
-# 增加 broker 或迁移并移除 broker
-./kafka_topics add_broker <kafka_servers> <zookeeper_servers> '*' [--run]
-./kafka_topics drop_broker <kafka_servers> <zookeeper_servers> '2,3' [--run]
+# 新增 broker 后重平衡 topic 副本，保持原 RF
+./kafka_topics rebalance_topic_replicas_after_broker_addition <kafka_servers> <zookeeper_servers> '*' [--run]
+# 移除 broker 前修复受影响 topic 副本，保持原 RF
+./kafka_topics repair_topic_replicas_for_broker_removal <kafka_servers> <zookeeper_servers> '2,3' [--run]
 
-# 修改匹配 topic 的副本因子
-./kafka_topics modify_topics_rf <kafka_servers> <zookeeper_servers> '*' 'rf:3' [--run]
+# 按目标值修改 topic 的副本因子
+./kafka_topics adjust_topics_rf <kafka_servers> <zookeeper_servers> '*' 'rf:3' [--run]
 
 # 查询 consumer groups 与详情
 ./kafka_topics query_cg <kafka_servers> '*'

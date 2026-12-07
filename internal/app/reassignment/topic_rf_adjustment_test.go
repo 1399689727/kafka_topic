@@ -10,19 +10,19 @@ import (
 
 // TestRFExpansionIsDeterministic 检查扩容按 broker ID 排序并稳定分配 log_dirs。
 func TestRFExpansionIsDeterministic(t *testing.T) {
-	rf := &OperateTopicRF{
-		OperateTopic: OperateTopic{
-			oldPP: PartitionPlan{Version: 1, Partitions: []PartitionAttr{{
+	rf := &topicRFPlan{
+		topicReassignment: topicReassignment{
+			currentPlan: reassignmentPlan{Version: 1, Partitions: []partitionAssignment{{
 				Topic: "orders", Partition: 0, Replica: []int32{2, 1}, LogDirs: []string{"d1", "d2"},
 			}}},
-			Brokers: map[int32]*topic.Broker{4: {}, 3: {}, 2: {}, 1: {}},
+			brokers: map[int32]*topic.Broker{4: {}, 3: {}, 2: {}, 1: {}},
 		},
-		NewRF: 3,
+		newRF: 3,
 	}
-	if err := rf.new_plan(); err != nil {
-		t.Fatalf("new_plan returned an error: %v", err)
+	if err := rf.buildTargetPlan(); err != nil {
+		t.Fatalf("buildTargetPlan returned an error: %v", err)
 	}
-	partition := rf.newPP.Partitions[0]
+	partition := rf.targetPlan.Partitions[0]
 	if !reflect.DeepEqual(partition.Replica, []int32{2, 1, 3}) {
 		t.Fatalf("replicas = %v, want [2 1 3]", partition.Replica)
 	}
@@ -33,25 +33,25 @@ func TestRFExpansionIsDeterministic(t *testing.T) {
 
 // TestRFExpansionRejectsInsufficientBrokers 检查 broker 数不足时不会切片越界。
 func TestRFExpansionRejectsInsufficientBrokers(t *testing.T) {
-	rf := &OperateTopicRF{
-		OperateTopic: OperateTopic{
-			oldPP:   PartitionPlan{Partitions: []PartitionAttr{{Replica: []int32{1}, LogDirs: []string{"d1"}}}},
-			Brokers: map[int32]*topic.Broker{1: {}},
+	rf := &topicRFPlan{
+		topicReassignment: topicReassignment{
+			currentPlan: reassignmentPlan{Partitions: []partitionAssignment{{Replica: []int32{1}, LogDirs: []string{"d1"}}}},
+			brokers:     map[int32]*topic.Broker{1: {}},
 		},
-		NewRF: 2,
+		newRF: 2,
 	}
-	if err := rf.new_plan(); err == nil {
-		t.Fatal("new_plan accepted insufficient brokers")
+	if err := rf.buildTargetPlan(); err == nil {
+		t.Fatal("buildTargetPlan accepted insufficient brokers")
 	}
 }
 
 // TestRFPlanRejectsReplicaLogDirMismatch 检查 replicas 与 log_dirs 长度不同时返回错误。
 func TestRFPlanRejectsReplicaLogDirMismatch(t *testing.T) {
-	rf := &OperateTopicRF{
-		OperateTopic: OperateTopic{oldPP: PartitionPlan{Partitions: []PartitionAttr{{Replica: []int32{1, 2}}}}},
-		NewRF:        1,
+	rf := &topicRFPlan{
+		topicReassignment: topicReassignment{currentPlan: reassignmentPlan{Partitions: []partitionAssignment{{Replica: []int32{1, 2}}}}},
+		newRF:             1,
 	}
-	if err := rf.new_plan(); err == nil {
-		t.Fatal("new_plan accepted replicas/log_dirs mismatch")
+	if err := rf.buildTargetPlan(); err == nil {
+		t.Fatal("buildTargetPlan accepted replicas/log_dirs mismatch")
 	}
 }

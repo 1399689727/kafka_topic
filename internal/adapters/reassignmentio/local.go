@@ -2,26 +2,69 @@
 package reassignmentio
 
 import (
+	"bytes"
 	"context"
-
-	"kafka_topic/internal/adapters/planstore"
-	"kafka_topic/internal/adapters/reassignscript"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
 )
 
-// Local 使用本地文件系统和 Kafka reassignment 脚本实现应用端口。
-type Local struct{}
+// LocalAdapter 使用本地文件系统和 Kafka reassignment 脚本实现应用端口。
+type LocalAdapter struct{}
 
-// RunScript 通过参数数组运行配置的 Kafka reassignment 脚本。
-func (Local) RunScript(ctx context.Context, configuredPath string, args ...string) (string, error) {
-	return reassignscript.Run(ctx, configuredPath, args...)
+// RunReassignmentScript 通过参数数组运行 Kafka reassignment 脚本。
+func (LocalAdapter) RunReassignmentScript(ctx context.Context, configuredPath string, args ...string) (string, error) {
+	command := exec.CommandContext(ctx, resolveScriptPath(configuredPath), args...)
+	var stdout, stderr bytes.Buffer
+	command.Stdout = &stdout
+	command.Stderr = &stderr
+	err := command.Run()
+	output := strings.TrimSpace(stdout.String() + "\n" + stderr.String())
+	if err != nil {
+		return output, fmt.Errorf("Kafka reassignment 脚本执行失败: %w", err)
+	}
+	return output, nil
 }
 
-// PlanPath 返回 reassignment 计划文件的兼容路径。
-func (Local) PlanPath(configuredDir, topic string, target bool) (string, error) {
-	return planstore.Path(configuredDir, topic, target)
+// ReassignmentPlanPath 返回 reassignment 计划文件的兼容路径。
+func (LocalAdapter) ReassignmentPlanPath(configuredDirectory, topicName string, isTargetPlan bool) (string, error) {
+	if topicName == "" || topicName == "." || topicName == ".." || strings.ContainsAny(topicName, `/\\`) {
+		return "", fmt.Errorf("topic 名称 %q 不能用于 reassignment 文件名", topicName)
+	}
+	directory := configuredDirectory
+	if directory == "" {
+		directory = os.Getenv("KAFKA_REASSIGN_PLAN_DIR")
+	}
+	if directory == "" {
+		directory = "."
+	}
+	fileName := "topic_" + topicName + ".json"
+	if isTargetPlan {
+		fileName = "topic_new_" + topicName + ".json"
+	}
+	return filepath.Join(directory, fileName), nil
 }
 
-// WritePlan 创建目录并覆盖写入 reassignment 计划文件。
-func (Local) WritePlan(path string, content []byte) error {
-	return planstore.Write(path, content)
+// WriteReassignmentPlan 创建目录并覆盖写入 reassignment 计划文件。
+func (LocalAdapter) WriteReassignmentPlan(path string, content []byte) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return fmt.Errorf("创建计划目录: %w", err)
+	}
+	if err := os.WriteFile(path, content, 0644); err != nil {
+		return fmt.Errorf("写入计划文件 %q: %w", path, err)
+	}
+	return nil
+}
+
+// resolveScriptPath 返回配置、环境变量或默认的 Kafka reassignment 脚本路径。
+func resolveScriptPath(configuredPath string) string {
+	if configuredPath != "" {
+		return configuredPath
+	}
+	if path := os.Getenv("KAFKA_REASSIGN_SCRIPT"); path != "" {
+		return path
+	}
+	return "./kafka-reassign-partitions.sh"
 }

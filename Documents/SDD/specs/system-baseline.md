@@ -14,9 +14,9 @@ Kafka 命令行工具，用于查询 topics、brokers、consumer groups，并管
 | `create_topics` | `<kafka_servers> <topics> [num_partition] [replica_factor] [--run]` | 创建精确名称；分区和副本默认均为 3。 |
 | `drop_topics` | `<kafka_servers> <topics> [--run]` | 删除精确名称。 |
 | `modify_topics_attr` | `<kafka_servers> <topics> <partition:N\|retention_ms:N> [--run]` | 增加 partition 或设置 `retention.ms`。 |
-| `add_broker` | `<kafka_servers> <zookeeper_servers> <topics> [--run]` | 为所选 topic 生成 broker reassignment 计划。 |
-| `drop_broker` | `<kafka_servers> <zookeeper_servers> <broker_ids> [--run]` | 将受影响副本迁移到剩余 broker。 |
-| `modify_topics_rf` | `<kafka_servers> <zookeeper_servers> <topics> rf:N [--run]` | 通过 reassignment 修改副本数；目标 RF 至少为 2。 |
+| `rebalance_topic_replicas_after_broker_addition` | `<kafka_servers> <zookeeper_servers> <topics> [--run]` | 新增 broker 后重平衡所选 topic 的副本，保持原 RF。 |
+| `repair_topic_replicas_for_broker_removal` | `<kafka_servers> <zookeeper_servers> <broker_ids_to_remove> [--run]` | 移除 broker 前修复受影响 topic 的副本，保持原 RF。 |
+| `adjust_topics_rf` | `<kafka_servers> <zookeeper_servers> <topics> rf:N [--run]` | 按目标值修改副本数；目标 RF 至少为 2。 |
 | `query_cg` / `desc_cg` | `<kafka_servers> <groups>` | 查询 consumer group 状态；详情命令增加成员信息。 |
 
 地址列表、topic 和 group 名称以逗号分隔。匹配输入支持精确名称与 `*` 通配；创建、删除和属性修改只接受精确 topic 名称。

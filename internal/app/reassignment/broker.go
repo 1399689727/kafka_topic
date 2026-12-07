@@ -15,18 +15,18 @@ import (
 )
 
 // QueryBrokersRun 查询并按 broker ID 顺序输出 broker 元数据。
-func QueryBrokersRun(newAdmin ports.AdminFactory, kafka_servers string) error {
+func QueryBrokersRun(newAdmin ports.AdminFactory, kafkaServers string) error {
 
 	var err error
-	servers := strings.Split(kafka_servers, ",")
-	ts := &OperateBrokers{}
+	servers := strings.Split(kafkaServers, ",")
+	ts := &brokerReassignmentContext{}
 	ts.AD, err = newAdmin(servers)
 	if err != nil {
 		return err
 	}
 	defer ts.AD.Close()
 
-	brokers, err := ts.GetAllBrokers()
+	brokers, err := ts.getAllBrokers()
 	if err != nil {
 		return err
 	}
@@ -48,32 +48,32 @@ func QueryBrokersRun(newAdmin ports.AdminFactory, kafka_servers string) error {
 	return nil
 }
 
-// OpBrokerInterface 描述 broker 迁移的分析、目标和 topic 计划。
-type OpBrokerInterface interface {
-	AnalyzeBroker() error
-	AnalyzeInputTopics() error
-	getLeftBrokers() string
-	getPlanMoveTopics() map[string]OpTopicInterface
+// brokerReassignmentOperation 描述 broker 迁移的分析、目标和 topic 计划。
+type brokerReassignmentOperation interface {
+	analyzeBroker() error
+	analyzeInputTopics() error
+	getAvailableBrokerIDs() string
+	getTopicPlans() map[string]topicReassignmentOperation
 }
 
-// Run 分析 broker 和 topic 后按名称排序执行迁移计划并汇总所有失败项。
-func Run(op OpBrokerInterface) error {
-	if err := op.AnalyzeBroker(); err != nil {
+// runTopicReassignments 分析 broker 和 topic 后按名称排序执行计划并汇总失败项。
+func runTopicReassignments(op brokerReassignmentOperation) error {
+	if err := op.analyzeBroker(); err != nil {
 		return err
 	}
-	if err := op.AnalyzeInputTopics(); err != nil {
+	if err := op.analyzeInputTopics(); err != nil {
 		return err
 	}
-	plans := op.getPlanMoveTopics()
+	plans := op.getTopicPlans()
 	topicNames := make([]string, 0, len(plans))
 	for name := range plans {
 		topicNames = append(topicNames, name)
 	}
 	sort.Strings(topicNames)
-	fmt.Printf("AvailableBrokers: %s, AffectedTopics: %v\n", op.getLeftBrokers(), topicNames)
+	fmt.Printf("AvailableBrokers: %s, AffectedTopics: %v\n", op.getAvailableBrokerIDs(), topicNames)
 	var failures []string
 	for _, name := range topicNames {
-		if err := OpRun(plans[name]); err != nil {
+		if err := runTopicReassignment(plans[name]); err != nil {
 			failures = append(failures, fmt.Sprintf("%s: %v", name, err))
 		}
 	}
@@ -83,39 +83,39 @@ func Run(op OpBrokerInterface) error {
 	return nil
 }
 
-// OperateBrokers 保存 broker 管理操作共享的 Kafka 与迁移状态。
-type OperateBrokers struct {
+// brokerReassignmentContext 保存 broker 管理操作共享的 Kafka 与迁移状态。
+type brokerReassignmentContext struct {
 	topics.OpTopics
-	LeftBrokers    string                      // 剩余的brokers
-	PlanMoveTopics map[string]OpTopicInterface // 需要迁移的topics
-	ZkAddr         string
-	IO             ports.ReassignmentIO
+	availableBrokerIDs string                                // 剩余的brokers
+	topicPlans         map[string]topicReassignmentOperation // 需要迁移的topics
+	zookeeperAddress   string
+	reassignmentIO     ports.TopicReassignmentIO
 }
 
-// AnalyzeBroker 为通用 broker 操作提供空实现。
-func (dts *OperateBrokers) AnalyzeBroker() error {
+// analyzeBroker 为通用 broker 操作提供空实现。
+func (dts *brokerReassignmentContext) analyzeBroker() error {
 	return nil
 }
 
-// AnalyzeInputTopics 为通用 broker 操作提供空 topic 分析实现。
-func (ts *OperateBrokers) AnalyzeInputTopics() error {
+// analyzeInputTopics 为通用 broker 操作提供空 topic 分析实现。
+func (ts *brokerReassignmentContext) analyzeInputTopics() error {
 	return nil
 }
 
-// getLeftBrokers 返回迁移计划中的目标 broker 列表。
-func (dts *OperateBrokers) getLeftBrokers() string {
+// availableBrokerIDs 返回迁移计划中的目标 broker 列表。
+func (dts *brokerReassignmentContext) getAvailableBrokerIDs() string {
 
-	return dts.LeftBrokers
+	return dts.availableBrokerIDs
 }
 
-// getPlanMoveTopics 返回需要执行 reassignment 的 topic 计划。
-func (ts *OperateBrokers) getPlanMoveTopics() map[string]OpTopicInterface {
+// topicPlans 返回需要执行 reassignment 的 topic 计划。
+func (ts *brokerReassignmentContext) getTopicPlans() map[string]topicReassignmentOperation {
 
-	return ts.PlanMoveTopics
+	return ts.topicPlans
 }
 
-// GetAllBrokers 重试读取 Kafka 集群 broker 元数据并转换为领域模型。
-func (ts *OperateBrokers) GetAllBrokers() (brokers map[int32]*topic.Broker, err error) {
+// getAllBrokers 重试读取 Kafka 集群 broker 元数据并转换为领域模型。
+func (ts *brokerReassignmentContext) getAllBrokers() (brokers map[int32]*topic.Broker, err error) {
 
 	var _brokers []*sarama.Broker
 	err = retry.Do(context.Background(), "查询 Kafka brokers", func() error {
@@ -134,29 +134,21 @@ func (ts *OperateBrokers) GetAllBrokers() (brokers map[int32]*topic.Broker, err 
 	return brokers, err
 }
 
-// GetIsRun 返回 broker 操作是否启用执行模式。
-func (dts *OperateBrokers) GetIsRun() bool {
+// topicRequiresReplicaRepair 判断 topic 是否包含待移除副本且能分配到保留的 broker。
+func topicRequiresReplicaRepair(t *topic.Topic, brokersToRemove map[int32]bool, remainingBrokerIDs string) bool {
 
-	return dts.IsRun
-}
-
-// isMove 判断 topic 是否包含待删除副本且能分配到剩余 broker。
-func isMove(t *topic.Topic, delete_brokers map[int32]bool, left_brokers string) bool {
-
-	// DeleteBrokers：
-	// 已经存在的broker true
-	// 不存在的broker，但是发现topic里面存在不存在的broker，需要修复
-	left_broker_count := 0
-	if strings.TrimSpace(left_brokers) != "" {
-		left_broker_count = len(strings.Split(left_brokers, ","))
+	// 仅当 topic 的副本列表包含待移除 broker，且剩余 broker 数量足够时才需迁移。
+	remainingBrokerCount := 0
+	if strings.TrimSpace(remainingBrokerIDs) != "" {
+		remainingBrokerCount = len(strings.Split(remainingBrokerIDs, ","))
 	}
 
 	for _, pattr := range t.PMs {
 		for _, r := range pattr.Replicas {
-			_, ok := delete_brokers[r]
+			_, ok := brokersToRemove[r]
 			if ok {
 				// 20230214: 排除rf数据量比所有剩下brokers数量大的情况，这种情况生成文件会报错；
-				if int(t.ReplicationFactor) <= left_broker_count {
+				if int(t.ReplicationFactor) <= remainingBrokerCount {
 					return true
 				}
 			}
