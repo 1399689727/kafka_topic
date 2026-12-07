@@ -2,22 +2,24 @@ package topics_reassign
 
 import (
 	"errors"
-	"github.com/Shopify/sarama"
 	"kafka_topic/logger"
 	"kafka_topic/topic"
 	"kafka_topic/topics"
 	"strconv"
 	"strings"
+
+	"github.com/Shopify/sarama"
 )
 
+// 先确定哪些topic需要改副本数量，指定brokers数量，最后调用partition-reassign
 type OperateRFs struct {
 	OperateBrokers
-	AllMatchTP 	 	   	   map[string]*topic.Topic				  // 所有匹配的topics
-	Brokers 			   map[int32]*topic.Broker
-	NewRF              	   int16
+	AllMatchTP map[string]*topic.Topic // 所有topics里匹配的topics
+	Brokers    map[int32]*topic.Broker
+	NewRF      int16
 }
 
-func (rf *OperateRFs)AnalyzeInputTopics() error {
+func (rf *OperateRFs) AnalyzeInputTopics() error {
 
 	var err error
 	// 1, 先找出来所有不匹配rf的topics AllMatchTP
@@ -61,7 +63,7 @@ func (rf *OperateRFs)AnalyzeInputTopics() error {
 	return nil
 }
 
-func (rf *OperateRFs)AnalyzeBroker() error {
+func (rf *OperateRFs) AnalyzeBroker() error {
 
 	var err error
 	rf.Brokers, err = rf.GetAllBrokers()
@@ -73,7 +75,7 @@ func (rf *OperateRFs)AnalyzeBroker() error {
 	for b, _ := range rf.Brokers {
 		left_brokers = append(left_brokers, strconv.Itoa(int(b)))
 	}
-	rf.LeftBrokers = strings.Join(left_brokers,",")
+	rf.LeftBrokers = strings.Join(left_brokers, ",")
 
 	return nil
 }
@@ -102,7 +104,7 @@ func ModifyRfRun(kafka_servers string, zookeeper_servers string, in_topics strin
 		}
 		new_specific_val := int16(specific_val)
 
-		if new_specific_val  < 2 {
+		if new_specific_val < 2 {
 			return errors.New("new_rf must at least 2")
 		}
 
