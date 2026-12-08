@@ -1,7 +1,7 @@
 # Go 项目学习文档
 
-- 对应标准：`Documents/go/go-project-standard.md` V4
-- 更新日期：2026-12-08
+- 对应标准：`Documents/go/go-project-standard.md` V6
+- 更新时间：2026-12-08 16:47（Asia/Shanghai）
 - 当前代码基准：`main` 分支工作区（基准 commit `e65ed87`；含本次 consumer group 边界调整）
 - 旧版对比基准：本地 `old-release` 分支，commit `dba1ade`
 
