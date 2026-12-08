@@ -1,6 +1,6 @@
 # Kafka Topic Manager
 
-Go 1.17 命令行工具，用于查询和管理 Kafka topics、brokers、consumer groups 与 reassignment。topic 变更以及 broker/RF 迁移默认不执行；只有显式传入 `--run` 才会执行变更。Broker/RF 预演会生成计划 JSON 文件。
+Go 1.19 命令行工具，用于查询和管理 Kafka topics、brokers、consumer groups 与 reassignment。topic 变更以及 broker/RF 迁移默认不执行；只有显式传入 `--run` 才会执行变更。Broker/RF 预演会生成计划 JSON 文件。
 
 Linux 构建方式见 [构建说明](Documents/build.md)。当前命令入口位于 `cmd/kafka-topic`，项目内部 Go 包位于 `internal/`。
 

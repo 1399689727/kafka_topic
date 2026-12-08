@@ -26,67 +26,67 @@ type Topics struct {
 }
 
 // GetAllTopics 读取 topic 概要和各 partition 的元数据。
-func (ts *Topics) GetAllTopics() error {
+func (ts *Topics) GetAllTopics(ctx context.Context) error {
 
-	all_topics := map[string]*topic.Topic{}
+	allTopics := map[string]*topic.Topic{}
 	//_all_topics := []string{}
-	var topic_map map[string]sarama.TopicDetail
-	err := retry.Do(context.Background(), "列出 topics", func() error {
+	var topicMap map[string]sarama.TopicDetail
+	err := retry.Do(ctx, "列出 topics", func() error {
 		var callErr error
-		topic_map, callErr = ts.AD.ListTopics()
+		topicMap, callErr = ts.AD.ListTopics()
 		return callErr
 	})
 	if err != nil {
 		return err
 	}
 
-	topic_names := make([]string, 0, len(topic_map))
-	for name := range topic_map {
-		topic_names = append(topic_names, name)
+	topicNames := make([]string, 0, len(topicMap))
+	for name := range topicMap {
+		topicNames = append(topicNames, name)
 	}
-	sort.Strings(topic_names)
-	for _, topic_ := range topic_names {
-		detail := topic_map[topic_]
+	sort.Strings(topicNames)
+	for _, topicName := range topicNames {
+		detail := topicMap[topicName]
 
 		t := &topic.Topic{}
-		t.TopicName = topic_
+		t.TopicName = topicName
 		if val, ok := detail.ConfigEntries["retention.ms"]; ok {
 			t.RetentionMs = val
 		}
 		t.NumPartitions = detail.NumPartitions
 		t.ReplicationFactor = detail.ReplicationFactor
-		logger.Debug("topic:", topic_)
+		logger.Debug("topic:", topicName)
 
-		t_pm := map[int32]*topic.PartitionMetadata{}
+		tPm := map[int32]*topic.PartitionMetadata{}
 		var meta []*sarama.TopicMetadata
-		err := retry.Do(context.Background(), "查询 topic 分区元数据", func() error {
+		err := retry.Do(ctx, "查询 topic 分区元数据", func() error {
 			var callErr error
-			meta, callErr = ts.AD.DescribeTopics([]string{topic_})
+			meta, callErr = ts.AD.DescribeTopics([]string{topicName})
 			return callErr
 		})
 		if err != nil {
 			return err
 		}
 		if len(meta) == 0 {
-			return fmt.Errorf("topic %q has no metadata", topic_)
+			return fmt.Errorf("topic %q has no metadata", topicName)
 		}
 		if meta[0].Err != sarama.ErrNoError {
-			return fmt.Errorf("describe topic %q: %v", topic_, meta[0].Err)
+			return fmt.Errorf("describe topic %q: %v", topicName, meta[0].Err)
 		}
 
-		for _, part_meta := range meta[0].Partitions {
+		for _, partMeta := range meta[0].Partitions {
 			pm := &topic.PartitionMetadata{}
-			pm.ID = part_meta.ID
-			pm.Leader = part_meta.Leader
-			pm.Replicas = part_meta.Replicas
-			pm.OfflineReplicas = part_meta.OfflineReplicas
-			pm.Isr = part_meta.Isr
-			t_pm[part_meta.ID] = pm
+			pm.ID = partMeta.ID
+			pm.Leader = partMeta.Leader
+			pm.Replicas = partMeta.Replicas
+			pm.OfflineReplicas = partMeta.OfflineReplicas
+			pm.Isr = partMeta.Isr
+			tPm[partMeta.ID] = pm
 		}
-		t.PMs = t_pm
-		all_topics[topic_] = t
+		t.PMs = tPm
+		allTopics[topicName] = t
 	}
-	ts.AllTP = all_topics
+	ts.AllTP = allTopics
 	//logrus.Info("nihao:", ts.ATP["nihao"].PMs[0].Isr)
 	return err
 }
@@ -99,32 +99,32 @@ func (ts *Topics) GetPrint() error {
 	f.Newline = ""
 
 	// 为了print好看
-	exist_short_topics := make(map[string]*topic.ShortTopic)
-	exist_topics := []string{}
+	existShortTopics := make(map[string]*topic.ShortTopic)
+	existTopics := []string{}
 	//logrus.Info("ExistTP:", ts.ExistTP)
-	for topic_, attr := range ts.ExistTP {
+	for topicName, attr := range ts.ExistTP {
 		//logrus.Info(attr)
-		short_t := &topic.ShortTopic{}
-		short_t.TopicName = attr.TopicName
-		short_t.NumPartitions = attr.NumPartitions
-		short_t.ReplicationFactor = attr.ReplicationFactor
-		short_t.RetentionMs = attr.RetentionMs
-		exist_short_topics[topic_] = short_t
-		exist_topics = append(exist_topics, topic_)
+		shortT := &topic.ShortTopic{}
+		shortT.TopicName = attr.TopicName
+		shortT.NumPartitions = attr.NumPartitions
+		shortT.ReplicationFactor = attr.ReplicationFactor
+		shortT.RetentionMs = attr.RetentionMs
+		existShortTopics[topicName] = shortT
+		existTopics = append(existTopics, topicName)
 	}
 
-	sort.Strings(exist_topics)
-	for _, t := range exist_topics {
-		s, _ := f.Marshal(exist_short_topics[t])
+	sort.Strings(existTopics)
+	for _, t := range existTopics {
+		s, _ := f.Marshal(existShortTopics[t])
 		fmt.Println(string(s))
 
 		if ts.IsDetail {
-			partition_ids := make([]int32, 0, len(ts.ExistTP[t].PMs))
+			partitionIDs := make([]int32, 0, len(ts.ExistTP[t].PMs))
 			for id := range ts.ExistTP[t].PMs {
-				partition_ids = append(partition_ids, id)
+				partitionIDs = append(partitionIDs, id)
 			}
-			sort.Slice(partition_ids, func(i, j int) bool { return partition_ids[i] < partition_ids[j] })
-			for _, id := range partition_ids {
+			sort.Slice(partitionIDs, func(i, j int) bool { return partitionIDs[i] < partitionIDs[j] })
+			for _, id := range partitionIDs {
 				v := ts.ExistTP[t].PMs[id]
 				s, _ := f.Marshal(v)
 				fmt.Println(string(s))
@@ -135,11 +135,11 @@ func (ts *Topics) GetPrint() error {
 	return nil
 }
 
-// AnalyzeInputTopics 查询 topics 并按星号通配符筛选结果。
-func (ts *Topics) AnalyzeInputTopics() error {
+// analyzeInputTopics 查询 topics 并按星号通配符筛选结果。
+func (ts *Topics) analyzeInputTopics(ctx context.Context) error {
 
 	var err error
-	if err = ts.GetAllTopics(); err != nil {
+	if err = ts.GetAllTopics(ctx); err != nil {
 		return err
 	}
 	ts.ExistTP, err = FuzzySearch(ts.InputTopicStr, ts.AllTP)
@@ -155,40 +155,40 @@ func (ts *Topics) AnalyzeInputTopics() error {
 }
 
 // FuzzySearch 使用共享匹配器按精确名称或星号通配符筛选 topic。
-func FuzzySearch(in_topics_str string, all_topics map[string]*topic.Topic) (map[string]*topic.Topic, error) {
-	candidates := make([]string, 0, len(all_topics))
-	for name := range all_topics {
+func FuzzySearch(inTopicsStr string, allTopics map[string]*topic.Topic) (map[string]*topic.Topic, error) {
+	candidates := make([]string, 0, len(allTopics))
+	for name := range allTopics {
 		candidates = append(candidates, name)
 	}
-	names, err := matching.Names(in_topics_str, candidates)
+	names, err := matching.Names(inTopicsStr, candidates)
 	if err != nil {
 		return nil, err
 	}
-	exist_topic := make(map[string]*topic.Topic, len(names))
+	existTopic := make(map[string]*topic.Topic, len(names))
 	for _, name := range names {
-		exist_topic[name] = all_topics[name]
+		existTopic[name] = allTopics[name]
 	}
-	return exist_topic, nil
+	return existTopic, nil
 }
 
 // QueryTopicsRun 创建 Kafka 管理客户端并查询指定的 topic。
-func QueryTopicsRun(newAdmin ports.AdminFactory, kafka_servers string, query_topics string, isDetail bool) (Topics, error) {
+func QueryTopicsRun(ctx context.Context, newAdmin ports.AdminFactory, kafkaServers string, queryTopics string, isDetail bool) (Topics, error) {
 
 	var err error
 	ts := Topics{}
-	if err = matching.Validate(query_topics); err != nil {
+	if err = matching.Validate(queryTopics); err != nil {
 		return ts, err
 	}
-	servers := strings.Split(kafka_servers, ",")
+	servers := strings.Split(kafkaServers, ",")
 	ts.IsDetail = isDetail
-	ts.InputTopicStr = query_topics
-	ts.AD, err = newAdmin(servers)
+	ts.InputTopicStr = queryTopics
+	ts.AD, err = newAdmin(ctx, servers)
 	if err != nil {
 		return ts, err
 	}
 	defer ts.AD.Close()
 
-	if err = ts.AnalyzeInputTopics(); err != nil {
+	if err = ts.analyzeInputTopics(ctx); err != nil {
 		return ts, err
 	}
 

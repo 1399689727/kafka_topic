@@ -2,6 +2,7 @@
 package reassignment
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"kafka_topic/internal/app/ports"
@@ -23,7 +24,7 @@ type topicReplicaRebalanceAfterBrokerAddition struct {
 func (ab *topicReplicaRebalanceAfterBrokerAddition) analyzeInputTopics() error {
 
 	var err error
-	if err = ab.GetAllTopics(); err != nil {
+	if err = ab.GetAllTopics(ab.operationContextValue); err != nil {
 		return err
 	}
 	if ab.InputTopicStr == "*" {
@@ -39,7 +40,7 @@ func (ab *topicReplicaRebalanceAfterBrokerAddition) analyzeInputTopics() error {
 	// in_topics存在的topics，都需要参与生成迁移计划；
 	topicPlans := map[string]topicReassignmentOperation{}
 	for t, attr := range ab.ExistTP {
-		op := &topicReassignment{Topic: *attr, reassignmentIO: ab.reassignmentIO}
+		op := &topicReassignment{Topic: *attr, reassignmentIO: ab.reassignmentIO, operationContextValue: ab.operationContextValue}
 		op.zookeeperAddress = ab.zookeeperAddress
 		op.runEnabled = ab.IsRun
 		op.availableBrokerIDs = ab.availableBrokerIDs
@@ -75,7 +76,7 @@ func (ab *topicReplicaRebalanceAfterBrokerAddition) analyzeBroker() error {
 }
 
 // RebalanceTopicReplicasAfterBrokerAdditionRun 校验参数并重平衡新增 broker 后的 topic 副本。
-func RebalanceTopicReplicasAfterBrokerAdditionRun(newAdmin ports.AdminFactory, reassignmentIO ports.TopicReassignmentIO, kafkaServers string, topicsToRebalance string, zookeeperServers string, isRun bool) error {
+func RebalanceTopicReplicasAfterBrokerAdditionRun(ctx context.Context, newAdmin ports.AdminFactory, reassignmentIO ports.TopicReassignmentIO, kafkaServers string, topicsToRebalance string, zookeeperServers string, isRun bool) error {
 	if err := matching.Validate(topicsToRebalance); err != nil {
 		return err
 	}
@@ -85,8 +86,8 @@ func RebalanceTopicReplicasAfterBrokerAdditionRun(newAdmin ports.AdminFactory, r
 
 	var err error
 	servers := strings.Split(kafkaServers, ",")
-	db := &topicReplicaRebalanceAfterBrokerAddition{}
-	db.AD, err = newAdmin(servers)
+	db := &topicReplicaRebalanceAfterBrokerAddition{brokerReassignmentContext: brokerReassignmentContext{operationContextValue: ctx}}
+	db.AD, err = newAdmin(ctx, servers)
 	if err != nil {
 		logger.Error(err.Error())
 		return err
@@ -98,7 +99,7 @@ func RebalanceTopicReplicasAfterBrokerAdditionRun(newAdmin ports.AdminFactory, r
 	db.IsRun = isRun
 	db.InputTopicStr = topicsToRebalance
 
-	err = runTopicReassignments(db)
+	err = runTopicReassignments(ctx, db)
 	if err != nil {
 		return err
 	}
@@ -170,7 +171,7 @@ func (db *topicReplicaRepairForBrokerRemoval) analyzeBroker() (err error) {
 func (db *topicReplicaRepairForBrokerRemoval) analyzeInputTopics() error {
 
 	var err error
-	if err = db.GetAllTopics(); err != nil {
+	if err = db.GetAllTopics(db.operationContextValue); err != nil {
 		return err
 	}
 
@@ -195,7 +196,7 @@ func (db *topicReplicaRepairForBrokerRemoval) analyzeInputTopics() error {
 	// 只为包含待移除副本且剩余 broker 数量足够的 topic 创建计划。
 	topicPlans := map[string]topicReassignmentOperation{}
 	for t, attr := range topicsToRepair {
-		op := &topicReassignment{Topic: *attr, reassignmentIO: db.reassignmentIO}
+		op := &topicReassignment{Topic: *attr, reassignmentIO: db.reassignmentIO, operationContextValue: db.operationContextValue}
 		op.zookeeperAddress = db.zookeeperAddress
 		op.runEnabled = db.IsRun
 		op.availableBrokerIDs = db.availableBrokerIDs
@@ -207,7 +208,7 @@ func (db *topicReplicaRepairForBrokerRemoval) analyzeInputTopics() error {
 }
 
 // RepairTopicReplicasForBrokerRemovalRun 校验参数并修复 broker 移除后的 topic 副本分配。
-func RepairTopicReplicasForBrokerRemovalRun(newAdmin ports.AdminFactory, reassignmentIO ports.TopicReassignmentIO, kafkaServers string, brokerIDsToRemove string, zookeeperServers string, isRun bool) error {
+func RepairTopicReplicasForBrokerRemovalRun(ctx context.Context, newAdmin ports.AdminFactory, reassignmentIO ports.TopicReassignmentIO, kafkaServers string, brokerIDsToRemove string, zookeeperServers string, isRun bool) error {
 	if _, err := parseBrokerIDs(brokerIDsToRemove); err != nil {
 		return err
 	}
@@ -217,8 +218,8 @@ func RepairTopicReplicasForBrokerRemovalRun(newAdmin ports.AdminFactory, reassig
 
 	var err error
 	servers := strings.Split(kafkaServers, ",")
-	db := &topicReplicaRepairForBrokerRemoval{}
-	db.AD, err = newAdmin(servers)
+	db := &topicReplicaRepairForBrokerRemoval{brokerReassignmentContext: brokerReassignmentContext{operationContextValue: ctx}}
+	db.AD, err = newAdmin(ctx, servers)
 	if err != nil {
 		return err
 	}
@@ -229,7 +230,7 @@ func RepairTopicReplicasForBrokerRemovalRun(newAdmin ports.AdminFactory, reassig
 	db.IsRun = isRun
 	db.brokerIDsToRemove = brokerIDsToRemove
 	db.InputTopicStr = "*"
-	if err = runTopicReassignments(db); err != nil {
+	if err = runTopicReassignments(ctx, db); err != nil {
 		return err
 	}
 	return nil

@@ -32,6 +32,6 @@ Kafka 命令行工具，用于查询 topics、brokers、consumer groups，并管
 
 ## 运行环境与限制
 
-- Go 1.17；依赖 Sarama、Kingpin、Logrus。
+- Go 1.19；依赖 Sarama、Kingpin、Logrus。
 - broker/RF 命令需要 ZooKeeper 地址及兼容的 Kafka reassignment 脚本。
 - 目录迁移后的本地测试/构建尚未执行。Kafka 版本、TLS/SASL 实际配置和脚本兼容性尚未在集群验收。

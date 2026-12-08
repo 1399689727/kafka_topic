@@ -12,6 +12,12 @@ const Delay = 3 * time.Second
 
 // Do 首次失败后等待三秒并重试一次，第二次失败时返回带操作上下文的错误。
 func Do(ctx context.Context, operation string, call func() error) error {
+	if ctx == nil {
+		return fmt.Errorf("%s: 上下文未提供", operation)
+	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("%s: %w", operation, err)
+	}
 	if call == nil {
 		return fmt.Errorf("%s: 远程操作未提供", operation)
 	}

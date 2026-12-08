@@ -16,7 +16,7 @@
 
 | 项目 | 当前值 |
 |---|---|
-| Go | 1.17 |
+| Go | 1.19 |
 | 主要依赖 | Sarama、Kingpin、Logrus |
 | 入口 | `cmd/kafka-topic` |
 | 目录边界 | `internal/app`、`internal/domain`、`internal/adapters`、`internal/platform` |

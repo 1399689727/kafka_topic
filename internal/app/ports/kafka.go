@@ -9,7 +9,7 @@ import (
 
 // AdminFactory 由命令入口注入 Kafka 管理客户端的创建实现。
 // Port 定义应用层需要的接口，Adapter 提供这些接口的具体实现。
-type AdminFactory func(servers []string) (sarama.ClusterAdmin, error)
+type AdminFactory func(ctx context.Context, servers []string) (sarama.ClusterAdmin, error)
 
 // TopicReassignmentIO 描述 reassignment 用例需要的脚本与计划文件操作。
 type TopicReassignmentIO interface {

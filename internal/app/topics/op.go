@@ -15,25 +15,25 @@ import (
 	"strings"
 )
 
-// OpTopicsInterface 描述 topic 变更操作的分析、执行开关和变更步骤。
-type OpTopicsInterface interface {
+// opTopics 描述 topic 变更操作的分析、执行开关和变更步骤。
+type opTopics interface {
 
 	// if run
-	GetIsRun() bool
+	getIsRun() bool
 	// analyze
-	AnalyzeInputTopics() error
+	analyzeInputTopics(context.Context) error
 	// run
-	Operate() error
+	operate(context.Context) error
 }
 
-// Run 先分析变更目标，仅在 run 开关启用时执行变更。
-func Run(ts OpTopicsInterface) (err error) {
+// run 先分析变更目标，仅在 run 开关启用时执行变更。
+func run(ctx context.Context, ts opTopics) (err error) {
 
-	if err = ts.AnalyzeInputTopics(); err != nil {
+	if err = ts.analyzeInputTopics(ctx); err != nil {
 		return err
 	}
-	if ts.GetIsRun() {
-		if err = ts.Operate(); err != nil {
+	if ts.getIsRun() {
+		if err = ts.operate(ctx); err != nil {
 			return err
 		}
 	}
@@ -45,16 +45,16 @@ type OpTopics struct {
 	IsRun bool
 }
 
-// GetIsRun 返回 topic 操作是否启用执行模式。
-func (ts *OpTopics) GetIsRun() bool {
+// getIsRun 返回 topic 操作是否启用执行模式。
+func (ts *OpTopics) getIsRun() bool {
 	return ts.IsRun
 }
 
-// AnalyzeInputTopics 读取现有 topic 并精确拆分存在与不存在的名称。
-func (ts *OpTopics) AnalyzeInputTopics() error {
+// analyzeInputTopics 读取现有 topic 并精确拆分存在与不存在的名称。
+func (ts *OpTopics) analyzeInputTopics(ctx context.Context) error {
 
 	var err error
-	if err = ts.GetAllTopics(); err != nil {
+	if err = ts.GetAllTopics(ctx); err != nil {
 		return err
 	}
 	topicNames, err := parseExactNames(ts.InputTopicStr)
@@ -62,21 +62,21 @@ func (ts *OpTopics) AnalyzeInputTopics() error {
 		return err
 	}
 
-	exist_topic := map[string]*topic.Topic{}
-	noexist_topic := []string{}
+	existTopic := map[string]*topic.Topic{}
+	noexistTopic := []string{}
 
 	for _, t := range topicNames {
 
 		if attr, ok := ts.AllTP[t]; ok {
-			exist_topic[t] = attr
+			existTopic[t] = attr
 		} else {
-			noexist_topic = append(noexist_topic, t)
+			noexistTopic = append(noexistTopic, t)
 		}
 	}
 
-	sort.Strings(noexist_topic)
-	ts.NotExistTP = noexist_topic
-	ts.ExistTP = exist_topic
+	sort.Strings(noexistTopic)
+	ts.NotExistTP = noexistTopic
+	ts.ExistTP = existTopic
 	logger.Info("noExistTopics:", ts.NotExistTP)
 
 	if err = ts.GetPrint(); err != nil {
@@ -85,32 +85,32 @@ func (ts *OpTopics) AnalyzeInputTopics() error {
 	return nil
 }
 
-// Operate 为通用 topic 操作提供空实现。
-func (ts *OpTopics) Operate() error {
+// operate 为通用 topic 操作提供空实现。
+func (ts *OpTopics) operate(context.Context) error {
 	return nil
 }
 
-type DropTopics struct {
+type dropTopics struct {
 	OpTopics
-	PlanDropTopics map[string]*topic.Topic
+	planDropTopics map[string]*topic.Topic
 }
 
-// Operate 删除所有匹配 topic，并汇总批量操作错误。
-func (ts *DropTopics) Operate() error {
-	ts.PlanDropTopics = ts.ExistTP
+// operate 删除所有匹配 topic，并汇总批量操作错误。
+func (ts *dropTopics) operate(ctx context.Context) error {
+	ts.planDropTopics = ts.ExistTP
 
-	if !ts.GetIsRun() {
+	if !ts.getIsRun() {
 		logger.Info("fake run..")
 		return nil
 	}
-	if len(ts.PlanDropTopics) == 0 {
+	if len(ts.planDropTopics) == 0 {
 		return errors.New("没有找到可删除的 topic")
 	}
 	logger.Info("real drop topics..")
-	names := sortedTopicNames(ts.PlanDropTopics)
+	names := sortedTopicNames(ts.planDropTopics)
 	var failures []string
 	for _, name := range names {
-		err := retry.Do(context.Background(), "删除 topic "+name, func() error {
+		err := retry.Do(ctx, "删除 topic "+name, func() error {
 			return ts.AD.DeleteTopic(name)
 		})
 		if err != nil && strings.Contains(strings.ToLower(err.Error()), "topic with this name not exists") {
@@ -127,49 +127,49 @@ func (ts *DropTopics) Operate() error {
 }
 
 // DropTopicsRun 校验输入并执行 topic 删除用例。
-func DropTopicsRun(newAdmin ports.AdminFactory, kafka_servers string, drop_topics string, is_run bool) error {
-	if _, err := parseExactNames(drop_topics); err != nil {
+func DropTopicsRun(ctx context.Context, newAdmin ports.AdminFactory, kafkaServers string, topicNames string, isRun bool) error {
+	if _, err := parseExactNames(topicNames); err != nil {
 		return err
 	}
 
 	var err error
-	ot := &DropTopics{}
+	ot := &dropTopics{}
 
-	servers := strings.Split(kafka_servers, ",")
-	ot.AD, err = newAdmin(servers)
+	servers := strings.Split(kafkaServers, ",")
+	ot.AD, err = newAdmin(ctx, servers)
 	if err != nil {
 		return err
 	}
 	defer ot.AD.Close()
-	ot.InputTopicStr = drop_topics
-	ot.IsRun = is_run
+	ot.InputTopicStr = topicNames
+	ot.IsRun = isRun
 
-	return Run(ot)
+	return run(ctx, ot)
 }
 
-type CreateTopics struct {
+type createTopics struct {
 	OpTopics
-	PlanCreateTopics    []string
-	CreateNumPartitions int32
-	CreateReplicaFactor int16
+	planCreateTopics    []string
+	createNumPartitions int32
+	createReplicaFactor int16
 }
 
-// Operate 创建计划中的 topics，并汇总所有失败项。
-func (ts *CreateTopics) Operate() error {
+// operate 创建计划中的 topics，并汇总所有失败项。
+func (ts *createTopics) operate(ctx context.Context) error {
 
 	if !ts.IsRun {
 		logger.Info("fake run..")
 		return nil
 	}
-	ts.PlanCreateTopics = ts.NotExistTP
+	ts.planCreateTopics = ts.NotExistTP
 	d := &sarama.TopicDetail{}
-	d.NumPartitions = ts.CreateNumPartitions
-	d.ReplicationFactor = ts.CreateReplicaFactor
-	sort.Strings(ts.PlanCreateTopics)
+	d.NumPartitions = ts.createNumPartitions
+	d.ReplicationFactor = ts.createReplicaFactor
+	sort.Strings(ts.planCreateTopics)
 	var failures []string
-	for _, topic := range ts.PlanCreateTopics {
+	for _, topic := range ts.planCreateTopics {
 
-		err := retry.Do(context.Background(), "创建 topic "+topic, func() error {
+		err := retry.Do(ctx, "创建 topic "+topic, func() error {
 			return ts.AD.CreateTopic(topic, d, false)
 		})
 		if err != nil && strings.Contains(strings.ToLower(err.Error()), "topic with this name already exists") {
@@ -185,70 +185,70 @@ func (ts *CreateTopics) Operate() error {
 }
 
 // CreateTopicsRun 校验名称、分区和副本参数后执行创建用例。
-func CreateTopicsRun(newAdmin ports.AdminFactory, kafka_servers string, create_topics string, create_num_partition int32, create_replica_factor int16, is_run bool) error {
-	if create_num_partition < 1 {
+func CreateTopicsRun(ctx context.Context, newAdmin ports.AdminFactory, kafkaServers string, topicNames string, createNumPartition int32, createReplicaFactor int16, isRun bool) error {
+	if createNumPartition < 1 {
 		return errors.New("分区数必须大于 0")
 	}
-	if create_replica_factor < 1 {
+	if createReplicaFactor < 1 {
 		return errors.New("副本数必须大于 0")
 	}
-	if _, err := parseExactNames(create_topics); err != nil {
+	if _, err := parseExactNames(topicNames); err != nil {
 		return err
 	}
 
 	var err error
-	ot := &CreateTopics{}
+	ot := &createTopics{}
 
-	servers := strings.Split(kafka_servers, ",")
-	ot.AD, err = newAdmin(servers)
+	servers := strings.Split(kafkaServers, ",")
+	ot.AD, err = newAdmin(ctx, servers)
 	if err != nil {
 		return err
 	}
 	defer ot.AD.Close()
 
-	ot.CreateNumPartitions = create_num_partition
-	ot.CreateReplicaFactor = create_replica_factor
-	ot.InputTopicStr = create_topics
-	ot.IsRun = is_run
-	return Run(ot)
+	ot.createNumPartitions = createNumPartition
+	ot.createReplicaFactor = createReplicaFactor
+	ot.InputTopicStr = topicNames
+	ot.IsRun = isRun
+	return run(ctx, ot)
 
 }
 
-type ModifyTopics struct {
+type modifyTopics struct {
 	OpTopics
-	PlanModiTopics map[string]*topic.Topic
-	AttrKey        string
-	AttrVal        string
+	planModiTopics map[string]*topic.Topic
+	attrKey        string
+	attrVal        string
 }
 
-// Operate 修改匹配 topic 的分区数或 retention.ms 配置。
-func (ts *ModifyTopics) Operate() error {
+// operate 修改匹配 topic 的分区数或 retention.ms 配置。
+func (ts *modifyTopics) operate(ctx context.Context) error {
 
-	if !ts.GetIsRun() {
+	if !ts.getIsRun() {
 		logger.Info("fake run..")
 		return nil
 	}
-	ts.PlanModiTopics = ts.ExistTP
+	ts.planModiTopics = ts.ExistTP
 
-	if ts.AttrKey == "partition" {
+	if ts.attrKey == "partition" {
 
-		num_partition, err := strconv.ParseInt(ts.AttrVal, 10, 32)
+		numPartition, err := strconv.ParseInt(ts.attrVal, 10, 32)
 		if err != nil {
 			return err
 		}
-		if num_partition < 1 {
+		if numPartition < 1 {
 			return errors.New("分区数必须大于 0")
 		}
-		num_partition_int32 := int32(num_partition)
-		names := sortedTopicNames(ts.PlanModiTopics)
+		numPartitionInt32 := int32(numPartition)
+		names := sortedTopicNames(ts.planModiTopics)
 		var failures []string
 		for _, name := range names {
-			if num_partition_int32 <= ts.PlanModiTopics[name].NumPartitions {
-				failures = append(failures, fmt.Sprintf("%s: 新分区数必须大于当前分区数 %d", name, ts.PlanModiTopics[name].NumPartitions))
+			if numPartitionInt32 <= ts.planModiTopics[name].NumPartitions {
+				failures = append(failures, fmt.Sprintf("%s: 新分区数必须大于当前分区数 %d", name, ts.planModiTopics[name].NumPartitions))
 				continue
 			}
-			err = retry.Do(context.Background(), "修改 topic 分区数 "+name, func() error {
-				return ts.AD.CreatePartitions(name, num_partition_int32, nil, false)
+			err = retry.Do(ctx, "修改 topic 分区数 "+name, func() error {
+				return ts.AD.CreatePartitions(name, numPartitionInt32, nil, false)
 			})
 			if err != nil {
 				failures = append(failures, fmt.Sprintf("%s: %v", name, err))
@@ -256,18 +256,18 @@ func (ts *ModifyTopics) Operate() error {
 		}
 		return batchError("修改 topic 分区数", failures)
 
-	} else if ts.AttrKey == "retention_ms" {
-		retention, err := strconv.ParseInt(ts.AttrVal, 10, 64)
+	} else if ts.attrKey == "retention_ms" {
+		retention, err := strconv.ParseInt(ts.attrVal, 10, 64)
 		if err != nil || retention < -1 {
 			return errors.New("retention_ms 必须是大于等于 -1 的整数")
 		}
-		value := ts.AttrVal
+		value := ts.attrVal
 		entries := make(map[string]*string)
 		entries["retention.ms"] = &value
-		names := sortedTopicNames(ts.PlanModiTopics)
+		names := sortedTopicNames(ts.planModiTopics)
 		var failures []string
 		for _, name := range names {
-			err := retry.Do(context.Background(), "修改 topic 配置 "+name, func() error {
+			err := retry.Do(ctx, "修改 topic 配置 "+name, func() error {
 				return ts.AD.AlterConfig(sarama.TopicResource, name, entries, false)
 			})
 			if err != nil {
@@ -283,11 +283,11 @@ func (ts *ModifyTopics) Operate() error {
 }
 
 // ModifyTopicsRun 校验属性参数并执行 topic 修改用例。
-func ModifyTopicsRun(newAdmin ports.AdminFactory, kafka_servers string, modify_topics string, modify_topic_attr string, is_run bool) error {
-	if _, err := parseExactNames(modify_topics); err != nil {
+func ModifyTopicsRun(ctx context.Context, newAdmin ports.AdminFactory, kafkaServers string, topicNames string, modifyTopicAttr string, isRun bool) error {
+	if _, err := parseExactNames(topicNames); err != nil {
 		return err
 	}
-	parts := strings.SplitN(modify_topic_attr, ":", 2)
+	parts := strings.SplitN(modifyTopicAttr, ":", 2)
 	if len(parts) != 2 || strings.TrimSpace(parts[0]) == "" || strings.TrimSpace(parts[1]) == "" {
 		return errors.New("topic_attr 格式必须为 key:value")
 	}
@@ -308,19 +308,19 @@ func ModifyTopicsRun(newAdmin ports.AdminFactory, kafka_servers string, modify_t
 	}
 
 	var err error
-	servers := strings.Split(kafka_servers, ",")
-	ot := &ModifyTopics{}
-	ot.AD, err = newAdmin(servers)
+	servers := strings.Split(kafkaServers, ",")
+	ot := &modifyTopics{}
+	ot.AD, err = newAdmin(ctx, servers)
 	if err != nil {
 		return err
 	}
-	ot.AttrKey = strings.TrimSpace(parts[0])
-	ot.AttrVal = strings.TrimSpace(parts[1])
+	ot.attrKey = strings.TrimSpace(parts[0])
+	ot.attrVal = strings.TrimSpace(parts[1])
 
-	ot.IsRun = is_run
-	ot.InputTopicStr = modify_topics
+	ot.IsRun = isRun
+	ot.InputTopicStr = topicNames
 	defer ot.AD.Close()
-	return Run(ot)
+	return run(ctx, ot)
 
 }
 

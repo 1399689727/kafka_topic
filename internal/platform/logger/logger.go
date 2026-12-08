@@ -18,13 +18,13 @@ const (
 	Blue   = "\033[34m"
 )
 
-// CustomFormatter 定义一个按日志级别添加 ANSI 颜色的格式化器。
-type CustomFormatter struct {
+// customFormatter 定义一个按日志级别添加 ANSI 颜色的格式化器。
+type customFormatter struct {
 	logrus.TextFormatter
 }
 
 // Format 根据日志级别设置颜色并格式化日志条目
-func (f *CustomFormatter) Format(entry *logrus.Entry) ([]byte, error) {
+func (f *customFormatter) Format(entry *logrus.Entry) ([]byte, error) {
 	output, err := f.TextFormatter.Format(entry)
 	if err != nil {
 		return nil, err

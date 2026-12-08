@@ -14,23 +14,23 @@ import (
 	"kafka_topic/internal/platform/retry"
 )
 
-// GroupMemberDescription 保存 consumer group 成员的客户端标识和主机地址。
-type GroupMemberDescription struct {
-	ClientId   string
-	ClientHost string
+// groupMemberDescription 保存 consumer group 成员的客户端标识和主机地址；导出字段用于保持 JSON 输出。
+type groupMemberDescription struct {
+	ClientID   string `json:"ClientId"`
+	ClientHost string `json:"ClientHost"`
 }
 
-// GroupDescriptionShort 保存 consumer group 的概要信息。
-type GroupDescriptionShort struct {
-	GroupId string
-	State   string
+// groupDescriptionShort 保存 consumer group 的概要信息；导出字段用于保持 JSON 输出。
+type groupDescriptionShort struct {
+	GroupID string `json:"GroupId"`
+	State   string `json:"State"`
 }
 
-// GroupDescription 保存 consumer group 的概要和成员信息。
-type GroupDescription struct {
-	GroupId string
-	State   string
-	Members map[string]*GroupMemberDescription
+// groupDescription 保存 consumer group 的概要和成员信息；导出字段用于保持 JSON 输出。
+type groupDescription struct {
+	GroupID string                             `json:"GroupId"`
+	State   string                             `json:"State"`
+	Members map[string]*groupMemberDescription `json:"Members"`
 }
 
 // FuzzySearch 按精确名称或星号通配符筛选 consumer group。
@@ -51,7 +51,7 @@ func FuzzySearch(inGroup []string, allGroups map[string]bool) (map[string]bool, 
 }
 
 // DescConGroups 查询匹配 consumer group 的状态；详情模式还会输出成员客户端信息。
-func DescConGroups(newAdmin ports.AdminFactory, inServers string, inGroup string, isDetail bool) error {
+func DescConGroups(ctx context.Context, newAdmin ports.AdminFactory, inServers string, inGroup string, isDetail bool) error {
 	if err := matching.Validate(inGroup); err != nil {
 		return err
 	}
@@ -59,14 +59,14 @@ func DescConGroups(newAdmin ports.AdminFactory, inServers string, inGroup string
 	if err != nil {
 		return err
 	}
-	admin, err := newAdmin(servers)
+	admin, err := newAdmin(ctx, servers)
 	if err != nil {
 		return fmt.Errorf("create Kafka admin client: %w", err)
 	}
 	defer admin.Close()
 
 	var allGroups map[string]string
-	err = retry.Do(context.Background(), "列出 consumer groups", func() error {
+	err = retry.Do(ctx, "列出 consumer groups", func() error {
 		var callErr error
 		allGroups, callErr = admin.ListConsumerGroups()
 		return callErr
@@ -92,7 +92,7 @@ func DescConGroups(newAdmin ports.AdminFactory, inServers string, inGroup string
 	}
 
 	var descriptions []*sarama.GroupDescription
-	err = retry.Do(context.Background(), "查询 consumer group 详情", func() error {
+	err = retry.Do(ctx, "查询 consumer group 详情", func() error {
 		var callErr error
 		descriptions, callErr = admin.DescribeConsumerGroups(selected)
 		return callErr
@@ -100,22 +100,22 @@ func DescConGroups(newAdmin ports.AdminFactory, inServers string, inGroup string
 	if err != nil {
 		return fmt.Errorf("describe consumer groups: %w", err)
 	}
-	shortByID := make(map[string]*GroupDescriptionShort, len(descriptions))
-	detailByID := make(map[string]*GroupDescription, len(descriptions))
+	shortByID := make(map[string]*groupDescriptionShort, len(descriptions))
+	detailByID := make(map[string]*groupDescription, len(descriptions))
 	for _, description := range descriptions {
-		shortByID[description.GroupId] = &GroupDescriptionShort{
-			GroupId: description.GroupId,
+		shortByID[description.GroupId] = &groupDescriptionShort{
+			GroupID: description.GroupId,
 			State:   description.State,
 		}
-		members := make(map[string]*GroupMemberDescription, len(description.Members))
+		members := make(map[string]*groupMemberDescription, len(description.Members))
 		for memberID, member := range description.Members {
-			members[memberID] = &GroupMemberDescription{
-				ClientId:   member.ClientId,
+			members[memberID] = &groupMemberDescription{
+				ClientID:   member.ClientId,
 				ClientHost: strings.TrimPrefix(member.ClientHost, "/"),
 			}
 		}
-		detailByID[description.GroupId] = &GroupDescription{
-			GroupId: description.GroupId,
+		detailByID[description.GroupId] = &groupDescription{
+			GroupID: description.GroupId,
 			State:   description.State,
 			Members: members,
 		}

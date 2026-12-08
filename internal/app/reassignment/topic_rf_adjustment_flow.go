@@ -2,6 +2,7 @@
 package reassignment
 
 import (
+	"context"
 	"errors"
 	"kafka_topic/internal/app/ports"
 	"kafka_topic/internal/app/topics"
@@ -26,7 +27,7 @@ func (rf *topicRFAdjustment) analyzeInputTopics() error {
 
 	var err error
 	// 先筛出 RF 不同于目标值的 topic，再生成调整计划。
-	if err := rf.GetAllTopics(); err != nil {
+	if err := rf.GetAllTopics(rf.operationContextValue); err != nil {
 		return err
 	}
 	// 只对 RF 与目标值不同的 topic 生成计划。
@@ -49,6 +50,7 @@ func (rf *topicRFAdjustment) analyzeInputTopics() error {
 	topicPlans := map[string]topicReassignmentOperation{}
 	for t, attr := range rf.ExistTP {
 		op := &topicRFPlan{}
+		op.operationContextValue = rf.operationContextValue
 		op.Topic = *attr
 		op.zookeeperAddress = rf.zookeeperAddress
 		op.runEnabled = rf.IsRun
@@ -92,7 +94,7 @@ func (rf *topicRFAdjustment) analyzeBroker() error {
 }
 
 // AdjustTopicsRFRun 校验目标 RF 参数并调整指定 topic 的副本因子。
-func AdjustTopicsRFRun(newAdmin ports.AdminFactory, reassignmentIO ports.TopicReassignmentIO, kafkaServers string, zookeeperServers string, topicSelector string, rfSpec string, isRun bool) error {
+func AdjustTopicsRFRun(ctx context.Context, newAdmin ports.AdminFactory, reassignmentIO ports.TopicReassignmentIO, kafkaServers string, zookeeperServers string, topicSelector string, rfSpec string, isRun bool) error {
 
 	// 当前 RF 参数格式为 rf:<数量>。
 	parts := strings.SplitN(rfSpec, ":", 2)
@@ -113,7 +115,7 @@ func AdjustTopicsRFRun(newAdmin ports.AdminFactory, reassignmentIO ports.TopicRe
 	}
 
 	servers := strings.Split(kafkaServers, ",")
-	admin, err := newAdmin(servers)
+	admin, err := newAdmin(ctx, servers)
 	if err != nil {
 		return err
 	}
@@ -121,7 +123,7 @@ func AdjustTopicsRFRun(newAdmin ports.AdminFactory, reassignmentIO ports.TopicRe
 
 	if specKey == "rf" {
 
-		op := &topicRFAdjustment{}
+		op := &topicRFAdjustment{brokerReassignmentContext: brokerReassignmentContext{operationContextValue: ctx}}
 		op.AD = admin
 		targetRFValue := int16(targetRF)
 
@@ -131,7 +133,7 @@ func AdjustTopicsRFRun(newAdmin ports.AdminFactory, reassignmentIO ports.TopicRe
 		op.newRF = targetRFValue
 		op.InputTopicStr = topicSelector
 
-		if err = runTopicReassignments(op); err != nil {
+		if err = runTopicReassignments(ctx, op); err != nil {
 			return err
 		}
 

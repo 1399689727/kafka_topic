@@ -2,6 +2,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"kafka_topic/internal/adapters/kafkaclient"
 	"kafka_topic/internal/adapters/reassignmentio"
@@ -10,16 +11,18 @@ import (
 	"kafka_topic/internal/app/topics"
 	"kafka_topic/internal/platform/logger"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/alecthomas/kingpin/v2"
 	"github.com/sirupsen/logrus"
 )
 
 var (
-	app                  = kingpin.New("kafka_topics", "Kafka topic and broker management CLI.")
-	debug                = app.Flag("debug", "Enable debug mode.").Bool()
-	broker_list          = app.Command("query_brokers", "broker list.")
-	broker_kafka_servers = broker_list.Arg("kafka_servers", "172.30.65.67:9092").Required().String()
+	app                = kingpin.New("kafka_topics", "Kafka topic and broker management CLI.")
+	debug              = app.Flag("debug", "Enable debug mode.").Bool()
+	brokerList         = app.Command("query_brokers", "broker list.")
+	brokerKafkaServers = brokerList.Arg("kafka_servers", "172.30.65.67:9092").Required().String()
 
 	rebalanceTopicReplicasAfterBrokerAddition = app.Command("rebalance_topic_replicas_after_broker_addition", "rebalance selected topic replicas after adding brokers; keep the current RF.")
 	addKafkaServers                           = rebalanceTopicReplicasAfterBrokerAddition.Arg("kafka_servers", "172.30.65.67:9092").Required().String()
@@ -40,52 +43,59 @@ var (
 	targetRF           = adjustTopicsRF.Arg("rf_spec", "rf:3").Required().String()
 	rfIsRun            = adjustTopicsRF.Flag("run", "true|false").Bool()
 
-	create                = app.Command("create_topics", "create topics.")
-	create_kafka_servers  = create.Arg("kafka_servers", "172.30.65.67:9092").Required().String()
-	create_topics         = create.Arg("topics", "test,test001").Required().String()
-	create_num_partition  = create.Arg("num_partition", "3").Default("3").Int32()
-	create_replica_factor = create.Arg("replica_factor", "3").Default("3").Int16()
-	create_run            = create.Flag("run", "true|false").Bool()
+	create              = app.Command("create_topics", "create topics.")
+	createKafkaServers  = create.Arg("kafka_servers", "172.30.65.67:9092").Required().String()
+	createTopics        = create.Arg("topics", "test,test001").Required().String()
+	createNumPartition  = create.Arg("num_partition", "3").Default("3").Int32()
+	createReplicaFactor = create.Arg("replica_factor", "3").Default("3").Int16()
+	createRun           = create.Flag("run", "true|false").Bool()
 
-	drop               = app.Command("drop_topics", "drop topics.")
-	drop_kafka_servers = drop.Arg("kafka_servers", "172.30.65.67:9092").Required().String()
-	drop_topics        = drop.Arg("drop_topics", "test,test001").Required().String()
-	drop_run           = drop.Flag("run", "true|false").Bool()
+	drop             = app.Command("drop_topics", "drop topics.")
+	dropKafkaServers = drop.Arg("kafka_servers", "172.30.65.67:9092").Required().String()
+	dropTopics       = drop.Arg("drop_topics", "test,test001").Required().String()
+	dropRun          = drop.Flag("run", "true|false").Bool()
 
 	// 修改topic的partition数量
-	modify               = app.Command("modify_topics_attr", "modify partition num or retention ms for topics.")
-	modify_kafka_servers = modify.Arg("kafka_servers", "172.30.65.67:9092").Required().String()
-	modify_topics        = modify.Arg("modify_topics", "test,test001").Required().String()
-	modify_topic_attr    = modify.Arg("topic_attr", "partition:12|retention_ms:86400000(1天)").Required().String()
-	modify_run           = modify.Flag("run", "true|false").Bool()
+	modify             = app.Command("modify_topics_attr", "modify partition num or retention ms for topics.")
+	modifyKafkaServers = modify.Arg("kafka_servers", "172.30.65.67:9092").Required().String()
+	modifyTopics       = modify.Arg("modify_topics", "test,test001").Required().String()
+	modifyTopicAttr    = modify.Arg("topic_attr", "partition:12|retention_ms:86400000(1天)").Required().String()
+	modifyRun          = modify.Flag("run", "true|false").Bool()
 
-	query               = app.Command("query_topics", "query topics.")
-	query_kafka_servers = query.Arg("kafka_servers", "172.30.65.67:9092").Required().String()
-	query_topics        = query.Arg("topics", "test,test001|*").Required().String()
+	query             = app.Command("query_topics", "query topics.")
+	queryKafkaServers = query.Arg("kafka_servers", "172.30.65.67:9092").Required().String()
+	queryTopics       = query.Arg("topics", "test,test001|*").Required().String()
 
-	desc_topics               = app.Command("desc_topics", "query topics partitions.")
-	desc_topics_kafka_servers = desc_topics.Arg("kafka_servers", "172.30.65.67:9092").Required().String()
-	desc_topics_topics        = desc_topics.Arg("query_topics", "test,test001|*").Required().String()
+	descTopics             = app.Command("desc_topics", "query topics partitions.")
+	descTopicsKafkaServers = descTopics.Arg("kafka_servers", "172.30.65.67:9092").Required().String()
+	descTopicsTopics       = descTopics.Arg("query_topics", "test,test001|*").Required().String()
 
 	// 查询consumer group
-	query_cg               = app.Command("query_cg", "list all consumer groups.")
-	query_cg_kafka_servers = query_cg.Arg("kafka_servers", "172.31.222.253:19093").Required().String()
-	query_cg_groups        = query_cg.Arg("groups", "cg_01,cg02|*").Required().String()
+	queryCg             = app.Command("query_cg", "list all consumer groups.")
+	queryCgKafkaServers = queryCg.Arg("kafka_servers", "172.31.222.253:19093").Required().String()
+	queryCgGroups       = queryCg.Arg("groups", "cg_01,cg02|*").Required().String()
 
-	desc_cg               = app.Command("desc_cg", "desc consumer groups.")
-	desc_cg_kafka_servers = desc_cg.Arg("kafka_servers", "172.31.222.253:19093").Required().String()
-	desc_cg_groups        = desc_cg.Arg("groups", "cg_01,cg02|*").Required().String()
+	descCg             = app.Command("desc_cg", "desc consumer groups.")
+	descCgKafkaServers = descCg.Arg("kafka_servers", "172.31.222.253:19093").Required().String()
+	descCgGroups       = descCg.Arg("groups", "cg_01,cg02|*").Required().String()
 )
 
-// main 解析命令行参数、配置日志级别并执行选定的管理命令。
+// main 创建进程级上下文，执行命令并在失败时返回非零退出码。
 func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := run(ctx); err != nil {
+		stop()
+		logger.Error(err.Error())
+		os.Exit(1)
+	}
+}
 
-	var err error
-
+// run 解析命令行参数、配置日志级别并将命令分派给应用用例。
+func run(ctx context.Context) error {
 	param := kingpin.MustParse(app.Parse(os.Args[1:]))
 	fmt.Println("debug:", *debug)
 
-	// 对指针进行取值操作
 	if *debug {
 		logger.Log.SetLevel(logrus.DebugLevel)
 	} else {
@@ -93,60 +103,31 @@ func main() {
 	}
 
 	switch param {
-
-	// broker
-	case broker_list.FullCommand():
-		err = reassignment.QueryBrokersRun(kafkaclient.NewAdmin, *broker_kafka_servers)
-
-		// DROP：计划下线 broker 前修复受影响 topic 的副本分配，保持原 RF；run=true 时执行。
+	case brokerList.FullCommand():
+		return reassignment.QueryBrokersRun(ctx, kafkaclient.NewAdmin, *brokerKafkaServers)
 	case repairTopicReplicasForBrokerRemoval.FullCommand():
-
-		err = reassignment.RepairTopicReplicasForBrokerRemovalRun(kafkaclient.NewAdmin, reassignmentio.LocalAdapter{}, *removeKafkaServers, *brokerIDsToRemove, *removeZookeeperServers, *removeIsRun)
-
-		// ADD：新增 broker 后重平衡指定 topic 的副本分配，保持原 RF；run=true 时执行。
+		return reassignment.RepairTopicReplicasForBrokerRemovalRun(ctx, kafkaclient.NewAdmin, reassignmentio.LocalAdapter{}, *removeKafkaServers, *brokerIDsToRemove, *removeZookeeperServers, *removeIsRun)
 	case rebalanceTopicReplicasAfterBrokerAddition.FullCommand():
-
-		err = reassignment.RebalanceTopicReplicasAfterBrokerAdditionRun(kafkaclient.NewAdmin, reassignmentio.LocalAdapter{}, *addKafkaServers, *addTopics, *addZookeeperServers, *addIsRun)
-
-		// RF：按指定 topic 和目标 RF 修改副本数；目标 RF 至少为 2。
+		return reassignment.RebalanceTopicReplicasAfterBrokerAdditionRun(ctx, kafkaclient.NewAdmin, reassignmentio.LocalAdapter{}, *addKafkaServers, *addTopics, *addZookeeperServers, *addIsRun)
 	case adjustTopicsRF.FullCommand():
-
-		err = reassignment.AdjustTopicsRFRun(kafkaclient.NewAdmin, reassignmentio.LocalAdapter{}, *rfKafkaServers, *rfZookeeperServers, *rfTopics, *targetRF, *rfIsRun)
-
-	// topic
+		return reassignment.AdjustTopicsRFRun(ctx, kafkaclient.NewAdmin, reassignmentio.LocalAdapter{}, *rfKafkaServers, *rfZookeeperServers, *rfTopics, *targetRF, *rfIsRun)
 	case create.FullCommand():
-
-		err = topics.CreateTopicsRun(kafkaclient.NewAdmin, *create_kafka_servers, *create_topics, *create_num_partition, *create_replica_factor, *create_run)
-
+		return topics.CreateTopicsRun(ctx, kafkaclient.NewAdmin, *createKafkaServers, *createTopics, *createNumPartition, *createReplicaFactor, *createRun)
 	case drop.FullCommand():
-
-		err = topics.DropTopicsRun(kafkaclient.NewAdmin, *drop_kafka_servers, *drop_topics, *drop_run)
-
+		return topics.DropTopicsRun(ctx, kafkaclient.NewAdmin, *dropKafkaServers, *dropTopics, *dropRun)
 	case modify.FullCommand():
-
-		err = topics.ModifyTopicsRun(kafkaclient.NewAdmin, *modify_kafka_servers, *modify_topics, *modify_topic_attr, *modify_run)
-
+		return topics.ModifyTopicsRun(ctx, kafkaclient.NewAdmin, *modifyKafkaServers, *modifyTopics, *modifyTopicAttr, *modifyRun)
 	case query.FullCommand():
-
-		_, err = topics.QueryTopicsRun(kafkaclient.NewAdmin, *query_kafka_servers, *query_topics, false)
-
-	case desc_topics.FullCommand():
-
-		_, err = topics.QueryTopicsRun(kafkaclient.NewAdmin, *desc_topics_kafka_servers, *desc_topics_topics, true)
-
-	// consumer group
-	case query_cg.FullCommand():
-
-		err = consumergroups.DescConGroups(kafkaclient.NewAdmin, *query_cg_kafka_servers, *query_cg_groups, false)
-
-	case desc_cg.FullCommand():
-
-		err = consumergroups.DescConGroups(kafkaclient.NewAdmin, *desc_cg_kafka_servers, *desc_cg_groups, true)
-
+		_, err := topics.QueryTopicsRun(ctx, kafkaclient.NewAdmin, *queryKafkaServers, *queryTopics, false)
+		return err
+	case descTopics.FullCommand():
+		_, err := topics.QueryTopicsRun(ctx, kafkaclient.NewAdmin, *descTopicsKafkaServers, *descTopicsTopics, true)
+		return err
+	case queryCg.FullCommand():
+		return consumergroups.DescConGroups(ctx, kafkaclient.NewAdmin, *queryCgKafkaServers, *queryCgGroups, false)
+	case descCg.FullCommand():
+		return consumergroups.DescConGroups(ctx, kafkaclient.NewAdmin, *descCgKafkaServers, *descCgGroups, true)
+	default:
+		return fmt.Errorf("未知命令: %s", param)
 	}
-	if err != nil {
-		logrus.Error(err.Error())
-		os.Exit(-1)
-	}
-
 }

@@ -15,7 +15,7 @@ import (
 )
 
 // NewAdmin 创建使用统一超时和可选 TLS/SASL 环境配置的 ClusterAdmin。
-func NewAdmin(servers []string) (sarama.ClusterAdmin, error) {
+func NewAdmin(ctx context.Context, servers []string) (sarama.ClusterAdmin, error) {
 	cleaned := make([]string, 0, len(servers))
 	for _, server := range servers {
 		server = strings.TrimSpace(server)
@@ -32,7 +32,7 @@ func NewAdmin(servers []string) (sarama.ClusterAdmin, error) {
 		return nil, err
 	}
 	var admin sarama.ClusterAdmin
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	err = retry.Do(ctx, "连接 Kafka 管理接口", func() error {
 		created, createErr := sarama.NewClusterAdmin(cleaned, config)

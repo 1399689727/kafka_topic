@@ -4,7 +4,6 @@ package reassignment
 import (
 	"context"
 	"fmt"
-	"github.com/Shopify/sarama"
 	"kafka_topic/internal/app/ports"
 	"kafka_topic/internal/app/topics"
 	"kafka_topic/internal/domain/topic"
@@ -12,15 +11,17 @@ import (
 	"kafka_topic/internal/platform/retry"
 	"sort"
 	"strings"
+
+	"github.com/Shopify/sarama"
 )
 
 // QueryBrokersRun 查询并按 broker ID 顺序输出 broker 元数据。
-func QueryBrokersRun(newAdmin ports.AdminFactory, kafkaServers string) error {
+func QueryBrokersRun(ctx context.Context, newAdmin ports.AdminFactory, kafkaServers string) error {
 
 	var err error
 	servers := strings.Split(kafkaServers, ",")
-	ts := &brokerReassignmentContext{}
-	ts.AD, err = newAdmin(servers)
+	ts := &brokerReassignmentContext{operationContextValue: ctx}
+	ts.AD, err = newAdmin(ctx, servers)
 	if err != nil {
 		return err
 	}
@@ -57,8 +58,14 @@ type brokerReassignmentOperation interface {
 }
 
 // runTopicReassignments 分析 broker 和 topic 后按名称排序执行计划并汇总失败项。
-func runTopicReassignments(op brokerReassignmentOperation) error {
+func runTopicReassignments(ctx context.Context, op brokerReassignmentOperation) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if err := op.analyzeBroker(); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
 		return err
 	}
 	if err := op.analyzeInputTopics(); err != nil {
@@ -73,6 +80,9 @@ func runTopicReassignments(op brokerReassignmentOperation) error {
 	fmt.Printf("AvailableBrokers: %s, AffectedTopics: %v\n", op.getAvailableBrokerIDs(), topicNames)
 	var failures []string
 	for _, name := range topicNames {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := runTopicReassignment(plans[name]); err != nil {
 			failures = append(failures, fmt.Sprintf("%s: %v", name, err))
 		}
@@ -86,20 +96,11 @@ func runTopicReassignments(op brokerReassignmentOperation) error {
 // brokerReassignmentContext 保存 broker 管理操作共享的 Kafka 与迁移状态。
 type brokerReassignmentContext struct {
 	topics.OpTopics
-	availableBrokerIDs string                                // 剩余的brokers
-	topicPlans         map[string]topicReassignmentOperation // 需要迁移的topics
-	zookeeperAddress   string
-	reassignmentIO     ports.TopicReassignmentIO
-}
-
-// analyzeBroker 为通用 broker 操作提供空实现。
-func (dts *brokerReassignmentContext) analyzeBroker() error {
-	return nil
-}
-
-// analyzeInputTopics 为通用 broker 操作提供空 topic 分析实现。
-func (ts *brokerReassignmentContext) analyzeInputTopics() error {
-	return nil
+	availableBrokerIDs    string                                // 剩余的brokers
+	topicPlans            map[string]topicReassignmentOperation // 需要迁移的topics
+	zookeeperAddress      string
+	reassignmentIO        ports.TopicReassignmentIO
+	operationContextValue context.Context
 }
 
 // availableBrokerIDs 返回迁移计划中的目标 broker 列表。
@@ -117,14 +118,14 @@ func (ts *brokerReassignmentContext) getTopicPlans() map[string]topicReassignmen
 // getAllBrokers 重试读取 Kafka 集群 broker 元数据并转换为领域模型。
 func (ts *brokerReassignmentContext) getAllBrokers() (brokers map[int32]*topic.Broker, err error) {
 
-	var _brokers []*sarama.Broker
-	err = retry.Do(context.Background(), "查询 Kafka brokers", func() error {
+	var clusterBrokers []*sarama.Broker
+	err = retry.Do(ts.operationContextValue, "查询 Kafka brokers", func() error {
 		var callErr error
-		_brokers, _, callErr = ts.AD.DescribeCluster()
+		clusterBrokers, _, callErr = ts.AD.DescribeCluster()
 		return callErr
 	})
 	brokers = make(map[int32]*topic.Broker)
-	for _, x := range _brokers {
+	for _, x := range clusterBrokers {
 		b := &topic.Broker{}
 		b.BrokerID = x.ID()
 		b.Rack = x.Rack()
