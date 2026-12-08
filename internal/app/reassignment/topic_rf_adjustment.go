@@ -9,8 +9,8 @@ import (
 
 // topicRFPlan 保存单个 topic 的目标 RF 和计划状态。
 type topicRFPlan struct {
-	topicReassignment
-	newRF int16
+	topicReassignment       // 当前 topic 的 reassignment 参数和计划状态。
+	newRF             int16 // 该 topic 要调整到的目标副本因子。
 }
 
 // buildTargetPlan 校验当前 partition 元数据并生成可重复的 RF 调整计划。
@@ -38,24 +38,18 @@ func (rf *topicRFPlan) buildTargetPlan() error {
 			return fmt.Errorf("topic %q partition %d 的 replicas 与 log_dirs 数量不一致", p.Topic, p.Partition)
 		}
 		gap := int(rf.newRF) - len(p.Replica)
-		//logrus.Debug("gap:", gap)
 		if gap < 0 {
 			// 缩小
-			if int(rf.newRF) > len(p.Replica) {
-				return fmt.Errorf("topic %q partition %d 的副本计划长度无效", p.Topic, p.Partition)
-			}
 			assignment.Replica = append([]int32(nil), p.Replica[:int(rf.newRF)]...)
 			assignment.LogDirs = append([]string(nil), p.LogDirs[:int(rf.newRF)]...)
 		} else if gap > 0 {
 			// 调大
-			availableBrokers := []int32{}
+			availableBrokers := make([]int32, 0, len(rf.brokers))
 			existingBrokers := map[int32]bool{}
 			for _, r := range p.Replica {
 				existingBrokers[r] = true
 			}
-			//logrus.Debug("rf.brokers:", rf.brokers)
-			//logrus.Debug("existingBrokers:", existingBrokers)
-			for id, _ := range rf.brokers {
+			for id := range rf.brokers {
 				_, ok := existingBrokers[id]
 				if !ok {
 					availableBrokers = append(availableBrokers, id)
@@ -80,7 +74,7 @@ func (rf *topicRFPlan) buildTargetPlan() error {
 			assignment.LogDirs = newLogDirs
 
 		} else {
-			return errors.New("equal, no need adjust replica")
+			return errors.New("目标 RF 与当前副本数相同，无需调整")
 		}
 		partitionAssignments = append(partitionAssignments, assignment)
 	}

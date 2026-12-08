@@ -11,11 +11,16 @@ import (
 	"time"
 
 	"github.com/Shopify/sarama"
-	"kafka_topic/internal/platform/retry"
 )
 
 // NewAdmin 创建使用统一超时和可选 TLS/SASL 环境配置的 ClusterAdmin。
 func NewAdmin(ctx context.Context, servers []string) (sarama.ClusterAdmin, error) {
+	if ctx == nil {
+		return nil, fmt.Errorf("Kafka Admin 操作上下文不能为空")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	cleaned := make([]string, 0, len(servers))
 	for _, server := range servers {
 		server = strings.TrimSpace(server)
@@ -31,19 +36,9 @@ func NewAdmin(ctx context.Context, servers []string) (sarama.ClusterAdmin, error
 	if err != nil {
 		return nil, err
 	}
-	var admin sarama.ClusterAdmin
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
-	defer cancel()
-	err = retry.Do(ctx, "连接 Kafka 管理接口", func() error {
-		created, createErr := sarama.NewClusterAdmin(cleaned, config)
-		if createErr != nil {
-			return createErr
-		}
-		admin = created
-		return nil
-	})
+	admin, err := sarama.NewClusterAdmin(cleaned, config)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("创建 Kafka 管理客户端: %w", err)
 	}
 	return admin, nil
 }

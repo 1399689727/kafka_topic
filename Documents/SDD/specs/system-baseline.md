@@ -26,8 +26,8 @@ Kafka 命令行工具，用于查询 topics、brokers、consumer groups，并管
 - `--run` 默认为 false。Topic 命令只读取并展示目标；broker/RF 命令仍生成计划文件，但不执行 `--execute`。
 - broker/RF 计划文件默认为当前目录的 `topic_<topic>.json` 和 `topic_new_<topic>.json`，可用 `KAFKA_REASSIGN_PLAN_DIR` 改目录；同名文件会覆盖。
 - reassignment 默认脚本为 `./kafka-reassign-partitions.sh`，可用 `KAFKA_REASSIGN_SCRIPT` 改路径。Verify 每 5 秒轮询，最多 10 分钟。
-- Kafka server 地址通过 Sarama Admin 访问。支持可选 TLS 与 SASL PLAIN 环境配置；首次远程调用失败后等待 3 秒重试一次。
-- 应用用例仍直接使用 `sarama.ClusterAdmin`，客户端 SDK 尚未完全隔离在 adapter 内。
+- Kafka server 地址通过 Sarama Admin 访问。支持可选 TLS 与 SASL PLAIN 环境配置；只读远程查询的临时故障等待 3 秒重试一次，Kafka 非只读操作和本地文件操作不重试。
+- topic、consumer group 和 broker 应用用例分别通过 `TopicAdmin`、`ConsumerGroupAdmin`、`BrokerAdmin` 端口访问 Kafka，Sarama 转换由 `kafkaclient` adapter 负责；查询结果及 reassignment 摘要通过输出端口展示。
 - RF 缩容保留现有副本顺序；扩容按 broker ID 稳定选择目标 broker。
 
 ## 运行环境与限制

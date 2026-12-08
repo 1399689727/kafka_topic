@@ -51,32 +51,35 @@ func runTopicReassignment(op topicReassignmentOperation) error {
 
 // topicReassignment 保存单个 topic 的迁移参数和计划状态。
 type topicReassignment struct {
-	topic.Topic
-	targetPlanPath        string
-	currentPlan           reassignmentPlan
-	targetPlan            reassignmentPlan
-	availableBrokerIDs    string
-	zookeeperAddress      string
-	runEnabled            bool
-	brokers               map[int32]*topic.Broker
-	operationContextValue context.Context
-	scriptPath            string
-	planDir               string
-	reassignmentIO        ports.TopicReassignmentIO
+	topic.Topic // 当前处理的 topic 元数据。
+
+	currentPlan    reassignmentPlan // Kafka 当前生成的副本分配计划。
+	targetPlan     reassignmentPlan // 本次操作要提交的目标副本分配计划。
+	targetPlanPath string           // 目标 reassignment 计划文件路径。
+
+	brokers            map[int32]*topic.Broker // 按 broker ID 索引的集群 broker 信息。
+	availableBrokerIDs string                  // 可用于目标分配的 broker ID 逗号分隔列表。
+
+	runEnabled            bool                      // 是否执行实际 reassignment。
+	operationContextValue context.Context           // 调用方传入的操作上下文。
+	zookeeperAddress      string                    // Kafka reassignment 脚本连接的 ZooKeeper 地址。
+	scriptPath            string                    // Kafka reassignment 脚本路径。
+	planDir               string                    // reassignment 计划文件保存目录。
+	reassignmentIO        ports.TopicReassignmentIO // 脚本和计划文件的 I/O 适配器。
 }
 
 // partitionAssignment 对应 Kafka reassignment JSON 中一个 partition 的目标分配。
 type partitionAssignment struct {
-	Topic     string   `json:"topic"`
-	Partition int      `json:"partition"`
-	Replica   []int32  `json:"replicas"`
-	LogDirs   []string `json:"log_dirs"`
+	Topic     string   `json:"topic"`     // reassignment 所属的 topic 名称。
+	Partition int      `json:"partition"` // 要调整的 partition 编号。
+	Replica   []int32  `json:"replicas"`  // partition 的目标副本 broker ID 列表。
+	LogDirs   []string `json:"log_dirs"`  // 与目标副本对应的日志目录列表。
 }
 
 // reassignmentPlan 对应 Kafka reassignment JSON 文件。
 type reassignmentPlan struct {
-	Version    int                   `json:"version"`
-	Partitions []partitionAssignment `json:"partitions"`
+	Version    int                   `json:"version"`    // Kafka reassignment JSON 格式版本。
+	Partitions []partitionAssignment `json:"partitions"` // 各 partition 的目标副本分配。
 }
 
 // shouldRun 返回当前操作是否允许执行实际的 reassignment。
@@ -86,7 +89,7 @@ func (op *topicReassignment) shouldRun() bool { return op.runEnabled }
 func (op *topicReassignment) executeReassignment() error {
 	ctx, cancel := context.WithTimeout(op.operationContext(), reassignmentTimeout)
 	defer cancel()
-	// /usr/local/kafka_9092/bin/kafka-reassign-partitions.sh --zookeeper 10.9.10.18:2181 --reassignment-json-file ./topic_new_test0002.json --execute
+	// kafka-reassign-partitions.sh --zookeeper <zookeeper-host:port> --reassignment-json-file <target-plan.json> --execute
 	args := []string{
 		"--zookeeper", op.zookeeperAddress,
 		"--reassignment-json-file", op.targetPlanPath,
@@ -101,21 +104,21 @@ func (op *topicReassignment) executeReassignment() error {
 			return fmt.Errorf("已有 reassignment 正在运行；本次操作未启动: %s", strings.TrimSpace(output))
 		}
 		firstErr := err
-		if waitErr := waitBeforeRetry(ctx); waitErr != nil {
-			return fmt.Errorf("执行 reassignment 失败，无法等待安全重试: %v; %w", firstErr, waitErr)
+		if waitErr := waitBeforeStatusVerification(ctx); waitErr != nil {
+			return fmt.Errorf("执行 reassignment 失败，无法等待状态核验: %v; %w", firstErr, waitErr)
 		}
 		state, verifyErr := op.verifyReassignment(ctx)
 		if verifyErr != nil {
 			return fmt.Errorf("执行 reassignment 失败: %v; 检查当前状态失败: %w", firstErr, verifyErr)
 		}
-		if state.inProgress || state.completed {
-			logger.Info("reassignment 已启动或已完成；不重复提交 execute 命令")
-		} else {
-			output, err = op.runReassignmentScript(ctx, args...)
-			if err != nil {
-				return fmt.Errorf("reassignment 首次失败: %v; 重试失败: %w; 输出: %s", firstErr, err, strings.TrimSpace(output))
-			}
+		if state.completed && !state.inProgress {
+			logger.Info("reassignment 已完成:", op.targetPlanPath)
+			return nil
 		}
+		if !state.inProgress {
+			return fmt.Errorf("reassignment execute 失败且核验未发现迁移运行；不会自动重试: %w", firstErr)
+		}
+		logger.Info("reassignment 已启动；不重复提交 execute 命令")
 	}
 
 	ticker := time.NewTicker(5 * time.Second)
@@ -143,14 +146,14 @@ func (op *topicReassignment) executeReassignment() error {
 
 // verifyReassignment 执行一次无副作用的 reassignment 状态查询。
 func (op *topicReassignment) verifyReassignment(ctx context.Context) (reassignmentVerification, error) {
-	// /usr/local/kafka_9092/bin/kafka-reassign-partitions.sh --zookeeper 10.9.10.18:2181 --reassignment-json-file ./topic_new_test0002.json --verify
+	// kafka-reassign-partitions.sh --zookeeper <zookeeper-host:port> --reassignment-json-file <target-plan.json> --verify
 	args := []string{
 		"--zookeeper", op.zookeeperAddress,
 		"--reassignment-json-file", op.targetPlanPath,
 		"--verify",
 	}
 	var output string
-	err := retry.Do(ctx, "查询 reassignment 状态", func() error {
+	err := retry.DoReadOnly(ctx, "查询 reassignment 状态", func() error {
 		var callErr error
 		output, callErr = op.runReassignmentScript(ctx, args...)
 		return callErr
@@ -167,9 +170,9 @@ func (op *topicReassignment) verifyReassignment(ctx context.Context) (reassignme
 
 // reassignmentVerification 保存 Kafka verify 输出中解析出的 reassignment 状态。
 type reassignmentVerification struct {
-	inProgress bool
-	completed  bool
-	output     string
+	inProgress bool   // 输出是否表明 reassignment 仍在进行。
+	completed  bool   // 输出是否表明 reassignment 已成功完成。
+	output     string // Kafka verify 命令的原始输出。
 }
 
 // loadCurrentPlan 写入 topic 选择文件、调用脚本生成旧 reassignment 计划并解析 JSON。
@@ -183,12 +186,12 @@ func (op *topicReassignment) loadCurrentPlan() error {
 	}
 	selection := struct {
 		Topics []struct {
-			Topic string `json:"topic"`
-		} `json:"topics"`
-		Version int `json:"version"`
+			Topic string `json:"topic"` // 本次生成计划所选的 topic 名称。
+		} `json:"topics"` // 参与生成 reassignment 计划的 topic 列表。
+		Version int `json:"version"` // Kafka topic 选择文件格式版本。
 	}{Version: 1}
 	selection.Topics = []struct {
-		Topic string `json:"topic"`
+		Topic string `json:"topic"` // 本次生成计划所选的 topic 名称。
 	}{{Topic: op.Topic.TopicName}}
 	selectionJSON, err := json.MarshalIndent(selection, "", "  ")
 	if err != nil {
@@ -198,7 +201,7 @@ func (op *topicReassignment) loadCurrentPlan() error {
 		return err
 	}
 	logger.Info("生成 reassignment 计划:", op.Topic.TopicName)
-	// /usr/local/kafka_9092/bin/kafka-reassign-partitions.sh --zookeeper 10.9.10.18:2181 --topics-to-move-json-file ./topic_test0002.json --broker-list 1,2,3 --generate
+	// kafka-reassign-partitions.sh --zookeeper <zookeeper-host:port> --topics-to-move-json-file <topic-selection.json> --broker-list <broker-id-list> --generate
 	args := []string{
 		"--zookeeper", op.zookeeperAddress,
 		"--topics-to-move-json-file", planPath,
@@ -208,7 +211,7 @@ func (op *topicReassignment) loadCurrentPlan() error {
 	ctx, cancel := context.WithTimeout(op.operationContext(), 2*time.Minute)
 	defer cancel()
 	var output string
-	err = retry.Do(ctx, "生成 reassignment 计划", func() error {
+	err = retry.DoReadOnly(ctx, "生成 reassignment 计划", func() error {
 		var callErr error
 		output, callErr = op.runReassignmentScript(ctx, args...)
 		return callErr
@@ -284,8 +287,8 @@ func (op *topicReassignment) planPath(isTargetPlan bool) (string, error) {
 	return op.reassignmentIO.ReassignmentPlanPath(op.planDir, op.Topic.TopicName, isTargetPlan)
 }
 
-// waitBeforeRetry 在上下文允许时按仓库约定等待重试间隔。
-func waitBeforeRetry(ctx context.Context) error {
+// waitBeforeStatusVerification 等待短暂间隔后再核对 execute 的远端状态。
+func waitBeforeStatusVerification(ctx context.Context) error {
 	timer := time.NewTimer(retry.Delay)
 	defer timer.Stop()
 	select {
@@ -299,6 +302,9 @@ func waitBeforeRetry(ctx context.Context) error {
 // parseReassignmentVerification 对脚本状态输出作可重复解析，供单元测试和状态判断使用。
 func parseReassignmentVerification(output string) (reassignmentVerification, error) {
 	lower := strings.ToLower(output)
+	if strings.Contains(lower, "no reassignment in progress") {
+		return reassignmentVerification{output: output}, errors.New("reassignment 当前未运行")
+	}
 	state := reassignmentVerification{
 		inProgress: strings.Contains(lower, "in progress"),
 		completed:  strings.Contains(lower, "completed successfully"),

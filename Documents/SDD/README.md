@@ -20,5 +20,5 @@
 | 主要依赖 | Sarama、Kingpin、Logrus |
 | 入口 | `cmd/kafka-topic` |
 | 目录边界 | `internal/app`、`internal/domain`、`internal/adapters`、`internal/platform` |
-| CodeGraph | 24 个 Go 文件，索引已更新 |
-| 验证 | 目录迁移后尚未运行测试或构建；未连接 Kafka/ZooKeeper |
+| Go 源文件 | 36 个；CodeGraph 索引状态未在本次确认 |
+| 验证 | 2026-12-08 本地测试、静态检查结果见 `tasks.md`；未连接 Kafka/ZooKeeper |

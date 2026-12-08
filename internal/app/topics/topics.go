@@ -3,143 +3,56 @@ package topics
 
 import (
 	"context"
-	"fmt"
-	"github.com/Shopify/sarama"
+	"errors"
+
 	"kafka_topic/internal/app/ports"
 	"kafka_topic/internal/domain/topic"
 	"kafka_topic/internal/platform/logger"
 	"kafka_topic/internal/platform/matching"
-	"kafka_topic/internal/platform/prettyjson"
 	"kafka_topic/internal/platform/retry"
-	"sort"
-	"strings"
 )
 
-// Topics 保存 topic 查询所需的 Admin 客户端、匹配条件和结果。
+// Topics 保存 topic 匹配条件和查询结果。
 type Topics struct {
-	AD            sarama.ClusterAdmin
-	AllTP         map[string]*topic.Topic
-	InputTopicStr string                  // 希望输入的修改
-	ExistTP       map[string]*topic.Topic // 希望输入的修改中，哪些是存在的
-	NotExistTP    []string                // 希望输入的修改中，哪些是不存在的
-	IsDetail      bool
+	InputTopicStr string // 调用方输入的 topic 名称或匹配条件。
+	IsDetail      bool   // 是否在查询结果中输出 partition 详情。
+
+	AllTP      map[string]*topic.Topic // 集群中读取到的全部 topic。
+	ExistTP    map[string]*topic.Topic // 匹配条件中存在于集群的 topic。
+	NotExistTP []string                // 匹配条件中不存在于集群的 topic 名称。
 }
 
-// GetAllTopics 读取 topic 概要和各 partition 的元数据。
-func (ts *Topics) GetAllTopics(ctx context.Context) error {
-
-	allTopics := map[string]*topic.Topic{}
-	//_all_topics := []string{}
-	var topicMap map[string]sarama.TopicDetail
-	err := retry.Do(ctx, "列出 topics", func() error {
+// GetAllTopics 通过应用端口读取 topic 概要和 partition 元数据。
+func (ts *Topics) GetAllTopics(ctx context.Context, admin ports.TopicAdmin) error {
+	if admin == nil {
+		return errors.New("topic 管理端口未配置")
+	}
+	var allTopics map[string]*topic.Topic
+	err := retry.DoReadOnly(ctx, "查询 Kafka topics", func() error {
 		var callErr error
-		topicMap, callErr = ts.AD.ListTopics()
+		allTopics, callErr = admin.ListTopics()
 		return callErr
 	})
 	if err != nil {
 		return err
 	}
-
-	topicNames := make([]string, 0, len(topicMap))
-	for name := range topicMap {
-		topicNames = append(topicNames, name)
-	}
-	sort.Strings(topicNames)
-	for _, topicName := range topicNames {
-		detail := topicMap[topicName]
-
-		t := &topic.Topic{}
-		t.TopicName = topicName
-		if val, ok := detail.ConfigEntries["retention.ms"]; ok {
-			t.RetentionMs = val
-		}
-		t.NumPartitions = detail.NumPartitions
-		t.ReplicationFactor = detail.ReplicationFactor
-		logger.Debug("topic:", topicName)
-
-		tPm := map[int32]*topic.PartitionMetadata{}
-		var meta []*sarama.TopicMetadata
-		err := retry.Do(ctx, "查询 topic 分区元数据", func() error {
-			var callErr error
-			meta, callErr = ts.AD.DescribeTopics([]string{topicName})
-			return callErr
-		})
-		if err != nil {
-			return err
-		}
-		if len(meta) == 0 {
-			return fmt.Errorf("topic %q has no metadata", topicName)
-		}
-		if meta[0].Err != sarama.ErrNoError {
-			return fmt.Errorf("describe topic %q: %v", topicName, meta[0].Err)
-		}
-
-		for _, partMeta := range meta[0].Partitions {
-			pm := &topic.PartitionMetadata{}
-			pm.ID = partMeta.ID
-			pm.Leader = partMeta.Leader
-			pm.Replicas = partMeta.Replicas
-			pm.OfflineReplicas = partMeta.OfflineReplicas
-			pm.Isr = partMeta.Isr
-			tPm[partMeta.ID] = pm
-		}
-		t.PMs = tPm
-		allTopics[topicName] = t
-	}
 	ts.AllTP = allTopics
-	//logrus.Info("nihao:", ts.ATP["nihao"].PMs[0].Isr)
-	return err
-}
-
-// GetPrint 按 topic 名称和 partition ID 排序输出查询结果。
-func (ts *Topics) GetPrint() error {
-
-	f := prettyjson.NewFormatter()
-	f.Indent = 0
-	f.Newline = ""
-
-	// 为了print好看
-	existShortTopics := make(map[string]*topic.ShortTopic)
-	existTopics := []string{}
-	//logrus.Info("ExistTP:", ts.ExistTP)
-	for topicName, attr := range ts.ExistTP {
-		//logrus.Info(attr)
-		shortT := &topic.ShortTopic{}
-		shortT.TopicName = attr.TopicName
-		shortT.NumPartitions = attr.NumPartitions
-		shortT.ReplicationFactor = attr.ReplicationFactor
-		shortT.RetentionMs = attr.RetentionMs
-		existShortTopics[topicName] = shortT
-		existTopics = append(existTopics, topicName)
-	}
-
-	sort.Strings(existTopics)
-	for _, t := range existTopics {
-		s, _ := f.Marshal(existShortTopics[t])
-		fmt.Println(string(s))
-
-		if ts.IsDetail {
-			partitionIDs := make([]int32, 0, len(ts.ExistTP[t].PMs))
-			for id := range ts.ExistTP[t].PMs {
-				partitionIDs = append(partitionIDs, id)
-			}
-			sort.Slice(partitionIDs, func(i, j int) bool { return partitionIDs[i] < partitionIDs[j] })
-			for _, id := range partitionIDs {
-				v := ts.ExistTP[t].PMs[id]
-				s, _ := f.Marshal(v)
-				fmt.Println(string(s))
-			}
-		}
-	}
-
 	return nil
 }
 
+// GetPrint 将查询结果交给应用注入的输出端口展示。
+func (ts *Topics) GetPrint(output ports.TopicOutput) error {
+	if output == nil {
+		return errors.New("topic 输出端口未配置")
+	}
+	return output.PrintTopics(ts.ExistTP, ts.IsDetail)
+}
+
 // analyzeInputTopics 查询 topics 并按星号通配符筛选结果。
-func (ts *Topics) analyzeInputTopics(ctx context.Context) error {
+func (ts *Topics) analyzeInputTopics(ctx context.Context, admin ports.TopicAdmin, output ports.TopicOutput) error {
 
 	var err error
-	if err = ts.GetAllTopics(ctx); err != nil {
+	if err = ts.GetAllTopics(ctx, admin); err != nil {
 		return err
 	}
 	ts.ExistTP, err = FuzzySearch(ts.InputTopicStr, ts.AllTP)
@@ -147,7 +60,7 @@ func (ts *Topics) analyzeInputTopics(ctx context.Context) error {
 		return err
 	}
 	logger.Info("noExistTopics:", ts.NotExistTP)
-	if err = ts.GetPrint(); err != nil {
+	if err = ts.GetPrint(output); err != nil {
 		return err
 	}
 
@@ -172,23 +85,34 @@ func FuzzySearch(inTopicsStr string, allTopics map[string]*topic.Topic) (map[str
 }
 
 // QueryTopicsRun 创建 Kafka 管理客户端并查询指定的 topic。
-func QueryTopicsRun(ctx context.Context, newAdmin ports.AdminFactory, kafkaServers string, queryTopics string, isDetail bool) (Topics, error) {
+func QueryTopicsRun(ctx context.Context, newAdmin ports.TopicAdminFactory, output ports.TopicOutput, kafkaServers string, queryTopics string, isDetail bool) (result Topics, err error) {
 
-	var err error
 	ts := Topics{}
+	if newAdmin == nil {
+		return ts, errors.New("topic Admin 工厂未配置")
+	}
+	if output == nil {
+		return ts, errors.New("topic 输出端口未配置")
+	}
 	if err = matching.Validate(queryTopics); err != nil {
 		return ts, err
 	}
-	servers := strings.Split(kafkaServers, ",")
-	ts.IsDetail = isDetail
-	ts.InputTopicStr = queryTopics
-	ts.AD, err = newAdmin(ctx, servers)
+	servers, err := parseKafkaServers(kafkaServers)
 	if err != nil {
 		return ts, err
 	}
-	defer ts.AD.Close()
+	ts.IsDetail = isDetail
+	ts.InputTopicStr = queryTopics
+	admin, err := newAdmin(ctx, servers)
+	if err != nil {
+		return ts, err
+	}
+	if admin == nil {
+		return ts, errors.New("topic Admin 工厂返回空客户端")
+	}
+	defer closeTopicAdmin(admin, &err)
 
-	if err = ts.analyzeInputTopics(ctx); err != nil {
+	if err = ts.analyzeInputTopics(ctx, admin, output); err != nil {
 		return ts, err
 	}
 

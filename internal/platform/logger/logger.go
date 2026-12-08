@@ -20,7 +20,7 @@ const (
 
 // customFormatter 定义一个按日志级别添加 ANSI 颜色的格式化器。
 type customFormatter struct {
-	logrus.TextFormatter
+	logrus.TextFormatter // 提供基础文本格式化，再由外层按日志级别着色。
 }
 
 // Format 根据日志级别设置颜色并格式化日志条目

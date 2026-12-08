@@ -14,32 +14,31 @@ import (
 
 // Formatter 保存 JSON 颜色、缩进和字符串长度等格式选项。
 type Formatter struct {
-	// JSON key color. Default is `color.New(color.FgBlue, color.Bold)`.
+	// JSON 键名使用的颜色；默认值为蓝色加粗。
 	KeyColor *color.Color
 
-	// JSON string value color. Default is `color.New(color.FgGreen, color.Bold)`.
+	// JSON 字符串值使用的颜色；默认值为绿色加粗。
 	StringColor *color.Color
 
-	// JSON boolean value color. Default is `color.New(color.FgYellow, color.Bold)`.
+	// JSON 布尔值使用的颜色；默认值为黄色加粗。
 	BoolColor *color.Color
 
-	// JSON number value color. Default is `color.New(color.FgCyan, color.Bold)`.
+	// JSON 数字值使用的颜色；默认值为青色加粗。
 	NumberColor *color.Color
 
-	// JSON null value color. Default is `color.New(color.FgBlack, color.Bold)`.
+	// JSON null 值使用的颜色；默认值为黑色加粗。
 	NullColor *color.Color
 
-	// Max length of JSON string value. When the value is 1 and over, string is truncated to length of the value.
-	// Default is 0 (not truncated).
+	// JSON 字符串值的最大显示长度；达到该长度时截断，0 表示不截断。
 	StringMaxLength int
 
-	// Boolean to disable color. Default is false.
+	// 是否禁用颜色输出。
 	DisabledColor bool
 
-	// Indent space number. Default is 2.
+	// 每层缩进的空格数；默认值为 2。
 	Indent int
 
-	// Newline string. To print without new lines set it to empty string. Default is \n.
+	// 对象或数组元素之间使用的换行符；空字符串表示不换行。
 	Newline string
 }
 

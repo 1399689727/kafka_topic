@@ -4,49 +4,42 @@ package reassignment
 import (
 	"context"
 	"fmt"
+	"sort"
+	"strconv"
+	"strings"
+
 	"kafka_topic/internal/app/ports"
 	"kafka_topic/internal/app/topics"
 	"kafka_topic/internal/domain/topic"
-	"kafka_topic/internal/platform/prettyjson"
 	"kafka_topic/internal/platform/retry"
-	"sort"
-	"strings"
-
-	"github.com/Shopify/sarama"
 )
 
 // QueryBrokersRun 查询并按 broker ID 顺序输出 broker 元数据。
-func QueryBrokersRun(ctx context.Context, newAdmin ports.AdminFactory, kafkaServers string) error {
-
-	var err error
-	servers := strings.Split(kafkaServers, ",")
-	ts := &brokerReassignmentContext{operationContextValue: ctx}
-	ts.AD, err = newAdmin(ctx, servers)
+func QueryBrokersRun(ctx context.Context, newAdmin ports.BrokerAdminFactory, output ports.BrokerOutput, kafkaServers string) error {
+	if output == nil {
+		return fmt.Errorf("broker 输出端口未配置")
+	}
+	servers, err := parseKafkaServers(kafkaServers)
 	if err != nil {
 		return err
 	}
-	defer ts.AD.Close()
-
-	brokers, err := ts.getAllBrokers()
-	if err != nil {
-		return err
-	}
-	brokerIDs := make([]int32, 0, len(brokers))
-	for id := range brokers {
-		brokerIDs = append(brokerIDs, id)
-	}
-	sort.Slice(brokerIDs, func(i, j int) bool { return brokerIDs[i] < brokerIDs[j] })
-	f := prettyjson.NewFormatter()
-	f.Indent = 0
-	f.Newline = ""
-	for _, id := range brokerIDs {
-		encoded, err := f.Marshal(brokers[id])
+	return withAdmin(ctx, newAdmin, servers, "创建 Kafka broker 管理客户端", func(admin ports.BrokerAdmin) error {
+		ts := &brokerReassignmentContext{operationContextValue: ctx, admin: admin}
+		brokers, err := ts.fetchBrokersByID()
 		if err != nil {
-			return fmt.Errorf("format broker %d: %w", id, err)
+			return err
 		}
-		fmt.Println(string(encoded))
-	}
-	return nil
+		brokerIDs := make([]int32, 0, len(brokers))
+		for id := range brokers {
+			brokerIDs = append(brokerIDs, id)
+		}
+		sort.Slice(brokerIDs, func(i, j int) bool { return brokerIDs[i] < brokerIDs[j] })
+		orderedBrokers := make([]topic.Broker, 0, len(brokerIDs))
+		for _, id := range brokerIDs {
+			orderedBrokers = append(orderedBrokers, *brokers[id])
+		}
+		return output.PrintBrokers(orderedBrokers)
+	})
 }
 
 // brokerReassignmentOperation 描述 broker 迁移的分析、目标和 topic 计划。
@@ -54,6 +47,7 @@ type brokerReassignmentOperation interface {
 	analyzeBroker() error
 	analyzeInputTopics() error
 	getAvailableBrokerIDs() string
+	getReassignmentSummaryOutput() ports.ReassignmentSummaryOutput
 	getTopicPlans() map[string]topicReassignmentOperation
 }
 
@@ -61,6 +55,9 @@ type brokerReassignmentOperation interface {
 func runTopicReassignments(ctx context.Context, op brokerReassignmentOperation) error {
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	if op.getReassignmentSummaryOutput() == nil {
+		return fmt.Errorf("reassignment 摘要输出端口未配置")
 	}
 	if err := op.analyzeBroker(); err != nil {
 		return err
@@ -77,7 +74,9 @@ func runTopicReassignments(ctx context.Context, op brokerReassignmentOperation) 
 		topicNames = append(topicNames, name)
 	}
 	sort.Strings(topicNames)
-	fmt.Printf("AvailableBrokers: %s, AffectedTopics: %v\n", op.getAvailableBrokerIDs(), topicNames)
+	if err := op.getReassignmentSummaryOutput().PrintReassignmentSummary(op.getAvailableBrokerIDs(), topicNames); err != nil {
+		return fmt.Errorf("输出 reassignment 计划摘要: %w", err)
+	}
 	var failures []string
 	for _, name := range topicNames {
 		if err := ctx.Err(); err != nil {
@@ -95,12 +94,14 @@ func runTopicReassignments(ctx context.Context, op brokerReassignmentOperation) 
 
 // brokerReassignmentContext 保存 broker 管理操作共享的 Kafka 与迁移状态。
 type brokerReassignmentContext struct {
-	topics.OpTopics
-	availableBrokerIDs    string                                // 剩余的brokers
-	topicPlans            map[string]topicReassignmentOperation // 需要迁移的topics
-	zookeeperAddress      string
-	reassignmentIO        ports.TopicReassignmentIO
-	operationContextValue context.Context
+	topics.OpTopics                                             // 复用 topic 查询和匹配状态。
+	admin                 ports.BrokerAdmin                     // 执行 broker 元数据查询的应用端口。
+	availableBrokerIDs    string                                // 可用于副本分配的 broker ID 列表。
+	topicPlans            map[string]topicReassignmentOperation // 按 topic 名称索引的迁移计划。
+	summaryOutput         ports.ReassignmentSummaryOutput       // reassignment 摘要的输出端口。
+	zookeeperAddress      string                                // reassignment 脚本连接的 ZooKeeper 地址。
+	reassignmentIO        ports.TopicReassignmentIO             // 脚本执行和计划文件 I/O 接口。
+	operationContextValue context.Context                       // 调用方传入的操作上下文。
 }
 
 // availableBrokerIDs 返回迁移计划中的目标 broker 列表。
@@ -115,24 +116,39 @@ func (ts *brokerReassignmentContext) getTopicPlans() map[string]topicReassignmen
 	return ts.topicPlans
 }
 
-// getAllBrokers 重试读取 Kafka 集群 broker 元数据并转换为领域模型。
-func (ts *brokerReassignmentContext) getAllBrokers() (brokers map[int32]*topic.Broker, err error) {
+// getReassignmentSummaryOutput 返回 reassignment 摘要输出端口。
+func (ts *brokerReassignmentContext) getReassignmentSummaryOutput() ports.ReassignmentSummaryOutput {
+	return ts.summaryOutput
+}
 
-	var clusterBrokers []*sarama.Broker
-	err = retry.Do(ts.operationContextValue, "查询 Kafka brokers", func() error {
+// fetchBrokersByID 重试读取 Kafka 集群 broker 元数据，并返回按 ID 索引的领域模型。
+func (ts *brokerReassignmentContext) fetchBrokersByID() (brokers map[int32]*topic.Broker, err error) {
+
+	var clusterBrokers []topic.Broker
+	err = retry.DoReadOnly(ts.operationContextValue, "查询 Kafka brokers", func() error {
 		var callErr error
-		clusterBrokers, _, callErr = ts.AD.DescribeCluster()
+		clusterBrokers, callErr = ts.admin.DescribeBrokers()
 		return callErr
 	})
-	brokers = make(map[int32]*topic.Broker)
-	for _, x := range clusterBrokers {
-		b := &topic.Broker{}
-		b.BrokerID = x.ID()
-		b.Rack = x.Rack()
-		b.Addr = x.Addr()
-		brokers[b.BrokerID] = b
+	if err != nil {
+		return nil, err
 	}
-	return brokers, err
+	brokers = make(map[int32]*topic.Broker)
+	for _, broker := range clusterBrokers {
+		current := broker
+		brokers[current.BrokerID] = &current
+	}
+	return brokers, nil
+}
+
+// formatBrokerIDs 按数字顺序将 broker ID 格式化为逗号分隔字符串。
+func formatBrokerIDs(brokerIDs []int32) string {
+	sort.Slice(brokerIDs, func(i, j int) bool { return brokerIDs[i] < brokerIDs[j] })
+	formattedIDs := make([]string, len(brokerIDs))
+	for i, brokerID := range brokerIDs {
+		formattedIDs[i] = strconv.Itoa(int(brokerID))
+	}
+	return strings.Join(formattedIDs, ",")
 }
 
 // topicRequiresReplicaRepair 判断 topic 是否包含待移除副本且能分配到保留的 broker。

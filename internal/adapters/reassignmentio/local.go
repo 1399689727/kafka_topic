@@ -60,6 +60,7 @@ func (LocalAdapter) WriteReassignmentPlan(path string, content []byte) error {
 
 // resolveScriptPath 返回配置、环境变量或默认的 Kafka reassignment 脚本路径。
 func resolveScriptPath(configuredPath string) string {
+	// 按显式配置、环境变量、默认路径的顺序选择脚本。
 	if configuredPath != "" {
 		return configuredPath
 	}

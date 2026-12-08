@@ -17,7 +17,7 @@ import (
 
 // topicReplicaRebalanceAfterBrokerAddition 保存新增 broker 后重平衡 topic 副本所需状态。
 type topicReplicaRebalanceAfterBrokerAddition struct {
-	brokerReassignmentContext
+	brokerReassignmentContext // broker 查询结果和 topic reassignment 共享状态。
 }
 
 // analyzeInputTopics 按输入的 topic 精确或通配匹配结果构造迁移计划。
@@ -54,64 +54,60 @@ func (ab *topicReplicaRebalanceAfterBrokerAddition) analyzeInputTopics() error {
 
 // analyzeBroker 读取所有 broker 并按 ID 排序构造目标列表。
 func (ab *topicReplicaRebalanceAfterBrokerAddition) analyzeBroker() error {
-	// 所有的brokers都可用
-	// 哪些topics需要迁移，可支持部分/全量topic
-	brokers, err := ab.getAllBrokers()
+	brokers, err := ab.fetchBrokersByID()
 	if err != nil {
 		return err
 	}
 	brokerIDs := make([]int32, 0, len(brokers))
-	for b, _ := range brokers {
-		brokerIDs = append(brokerIDs, b)
+	for brokerID := range brokers {
+		brokerIDs = append(brokerIDs, brokerID)
 	}
-	sort.Slice(brokerIDs, func(i, j int) bool { return brokerIDs[i] < brokerIDs[j] })
-	leftBrokers := make([]string, 0, len(brokerIDs))
-	for _, brokerID := range brokerIDs {
-		leftBrokers = append(leftBrokers, strconv.Itoa(int(brokerID)))
-	}
-	// 所有的brokers都可用；
-	ab.availableBrokerIDs = strings.Join(leftBrokers, ",")
+	ab.availableBrokerIDs = formatBrokerIDs(brokerIDs)
 
 	return nil
 }
 
 // RebalanceTopicReplicasAfterBrokerAdditionRun 校验参数并重平衡新增 broker 后的 topic 副本。
-func RebalanceTopicReplicasAfterBrokerAdditionRun(ctx context.Context, newAdmin ports.AdminFactory, reassignmentIO ports.TopicReassignmentIO, kafkaServers string, topicsToRebalance string, zookeeperServers string, isRun bool) error {
+func RebalanceTopicReplicasAfterBrokerAdditionRun(ctx context.Context, newAdmin ports.BrokerAdminFactory, newTopicAdmin ports.TopicAdminFactory, output ports.TopicOutput, summaryOutput ports.ReassignmentSummaryOutput, reassignmentIO ports.TopicReassignmentIO, kafkaServers string, topicsToRebalance string, zookeeperServers string, isRun bool) error {
+	if output == nil {
+		return fmt.Errorf("topic 输出端口未配置")
+	}
+	if summaryOutput == nil {
+		return fmt.Errorf("reassignment 摘要输出端口未配置")
+	}
 	if err := matching.Validate(topicsToRebalance); err != nil {
 		return err
 	}
-	if strings.TrimSpace(zookeeperServers) == "" {
-		return errors.New("zookeeper server 地址不能为空")
-	}
-
-	var err error
-	servers := strings.Split(kafkaServers, ",")
-	db := &topicReplicaRebalanceAfterBrokerAddition{brokerReassignmentContext: brokerReassignmentContext{operationContextValue: ctx}}
-	db.AD, err = newAdmin(ctx, servers)
-	if err != nil {
-		logger.Error(err.Error())
-		return err
-	}
-
-	defer db.AD.Close()
-	db.zookeeperAddress = zookeeperServers
-	db.reassignmentIO = reassignmentIO
-	db.IsRun = isRun
-	db.InputTopicStr = topicsToRebalance
-
-	err = runTopicReassignments(ctx, db)
+	zookeeperAddress, err := validateZooKeeperAddress(zookeeperServers)
 	if err != nil {
 		return err
 	}
-	return nil
-
+	servers, err := parseKafkaServers(kafkaServers)
+	if err != nil {
+		return err
+	}
+	return withAdmin(ctx, newAdmin, servers, "创建 Kafka broker 管理客户端", func(admin ports.BrokerAdmin) error {
+		return withAdmin(ctx, newTopicAdmin, servers, "创建 Kafka topic 管理客户端", func(topicAdmin ports.TopicAdmin) error {
+			db := &topicReplicaRebalanceAfterBrokerAddition{brokerReassignmentContext: brokerReassignmentContext{
+				admin:                 admin,
+				operationContextValue: ctx,
+				summaryOutput:         summaryOutput,
+			}}
+			db.OpTopics = topics.NewOpTopics(topicAdmin, output)
+			db.zookeeperAddress = zookeeperAddress
+			db.reassignmentIO = reassignmentIO
+			db.IsRun = isRun
+			db.InputTopicStr = topicsToRebalance
+			return runTopicReassignments(ctx, db)
+		})
+	})
 }
 
 // topicReplicaRepairForBrokerRemoval 保存移除 broker 时修复 topic 副本所需状态。
 type topicReplicaRepairForBrokerRemoval struct {
-	brokerReassignmentContext
-	brokerIDsToRemove string
-	brokersToRemove   map[int32]bool
+	brokerReassignmentContext                // broker 查询结果和 topic reassignment 共享状态。
+	brokerIDsToRemove         []int32        // 调用方指定的待移除 broker ID 列表。
+	brokersToRemove           map[int32]bool // 待移除 broker ID 到当前是否仍存在的映射。
 }
 
 // analyzeBroker 解析待删除 broker 并计算剩余目标 broker 列表。
@@ -119,18 +115,13 @@ func (db *topicReplicaRepairForBrokerRemoval) analyzeBroker() (err error) {
 
 	// 输入删除的brokers，计算可用的broker(all brokers - delete broker)
 	// 获取需要调整的topics(包含delete broker的topics)
-	brokers, err := db.getAllBrokers()
+	brokers, err := db.fetchBrokersByID()
 	if err != nil {
 		return err
 	}
 	// 获取真实存在的待删除brokers map
 	brokersToRemove := map[int32]bool{}
-	remainingBrokers := []string{}
-	deleteBrokerIDs, err := parseBrokerIDs(db.brokerIDsToRemove)
-	if err != nil {
-		return err
-	}
-	for _, brokerID := range deleteBrokerIDs {
+	for _, brokerID := range db.brokerIDsToRemove {
 		_, ok := brokers[brokerID]
 		// 当前存在的brokers被删除
 		if ok {
@@ -146,22 +137,17 @@ func (db *topicReplicaRepairForBrokerRemoval) analyzeBroker() (err error) {
 	logger.Info("brokers_to_remove:", brokersToRemove)
 
 	// 获取计划保留的brokers slice
-	leftBrokerIDs := make([]int32, 0, len(brokers))
+	remainingBrokerIDs := make([]int32, 0, len(brokers))
 	for id := range brokers {
 		_, ok := db.brokersToRemove[id]
 		if !ok {
-			leftBrokerIDs = append(leftBrokerIDs, id)
+			remainingBrokerIDs = append(remainingBrokerIDs, id)
 		}
 	}
-	sort.Slice(leftBrokerIDs, func(i, j int) bool { return leftBrokerIDs[i] < leftBrokerIDs[j] })
-	if len(leftBrokerIDs) == 0 {
+	if len(remainingBrokerIDs) == 0 {
 		return errors.New("至少需要保留一个 broker 才能迁移 topic 副本")
 	}
-	for _, id := range leftBrokerIDs {
-		remainingBrokers = append(remainingBrokers, strconv.Itoa(int(id)))
-	}
-	// 已经存在的broker
-	db.availableBrokerIDs = strings.Join(remainingBrokers, ",")
+	db.availableBrokerIDs = formatBrokerIDs(remainingBrokerIDs)
 
 	return nil
 
@@ -182,9 +168,6 @@ func (db *topicReplicaRepairForBrokerRemoval) analyzeInputTopics() error {
 	}
 
 	logger.Info("noExistTopics:", db.NotExistTP)
-	//if err = db.GetPrint(); err != nil {
-	//	return err
-	//}
 	// 获取需要迁移的topics；
 	topicsToRepair := map[string]*topic.Topic{}
 	for name, t := range db.ExistTP {
@@ -192,7 +175,6 @@ func (db *topicReplicaRepairForBrokerRemoval) analyzeInputTopics() error {
 			topicsToRepair[name] = t
 		}
 	}
-	//logrus.Debug("topicsToRepair:", topicsToRepair)
 	// 只为包含待移除副本且剩余 broker 数量足够的 topic 创建计划。
 	topicPlans := map[string]topicReassignmentOperation{}
 	for t, attr := range topicsToRepair {
@@ -208,33 +190,43 @@ func (db *topicReplicaRepairForBrokerRemoval) analyzeInputTopics() error {
 }
 
 // RepairTopicReplicasForBrokerRemovalRun 校验参数并修复 broker 移除后的 topic 副本分配。
-func RepairTopicReplicasForBrokerRemovalRun(ctx context.Context, newAdmin ports.AdminFactory, reassignmentIO ports.TopicReassignmentIO, kafkaServers string, brokerIDsToRemove string, zookeeperServers string, isRun bool) error {
-	if _, err := parseBrokerIDs(brokerIDsToRemove); err != nil {
-		return err
+func RepairTopicReplicasForBrokerRemovalRun(ctx context.Context, newAdmin ports.BrokerAdminFactory, newTopicAdmin ports.TopicAdminFactory, output ports.TopicOutput, summaryOutput ports.ReassignmentSummaryOutput, reassignmentIO ports.TopicReassignmentIO, kafkaServers string, brokerIDsToRemove string, zookeeperServers string, isRun bool) error {
+	if output == nil {
+		return fmt.Errorf("topic 输出端口未配置")
 	}
-	if strings.TrimSpace(zookeeperServers) == "" {
-		return errors.New("zookeeper server 地址不能为空")
+	if summaryOutput == nil {
+		return fmt.Errorf("reassignment 摘要输出端口未配置")
 	}
-
-	var err error
-	servers := strings.Split(kafkaServers, ",")
-	db := &topicReplicaRepairForBrokerRemoval{brokerReassignmentContext: brokerReassignmentContext{operationContextValue: ctx}}
-	db.AD, err = newAdmin(ctx, servers)
+	deleteBrokerIDs, err := parseBrokerIDs(brokerIDsToRemove)
 	if err != nil {
 		return err
 	}
-
-	defer db.AD.Close()
-	db.zookeeperAddress = zookeeperServers
-	db.reassignmentIO = reassignmentIO
-	db.IsRun = isRun
-	db.brokerIDsToRemove = brokerIDsToRemove
-	db.InputTopicStr = "*"
-	if err = runTopicReassignments(ctx, db); err != nil {
+	zookeeperAddress, err := validateZooKeeperAddress(zookeeperServers)
+	if err != nil {
 		return err
 	}
-	return nil
-
+	servers, err := parseKafkaServers(kafkaServers)
+	if err != nil {
+		return err
+	}
+	return withAdmin(ctx, newAdmin, servers, "创建 Kafka broker 管理客户端", func(admin ports.BrokerAdmin) error {
+		return withAdmin(ctx, newTopicAdmin, servers, "创建 Kafka topic 管理客户端", func(topicAdmin ports.TopicAdmin) error {
+			db := &topicReplicaRepairForBrokerRemoval{
+				brokerReassignmentContext: brokerReassignmentContext{
+					admin:                 admin,
+					operationContextValue: ctx,
+					summaryOutput:         summaryOutput,
+				},
+				brokerIDsToRemove: deleteBrokerIDs,
+			}
+			db.OpTopics = topics.NewOpTopics(topicAdmin, output)
+			db.zookeeperAddress = zookeeperAddress
+			db.reassignmentIO = reassignmentIO
+			db.IsRun = isRun
+			db.InputTopicStr = "*"
+			return runTopicReassignments(ctx, db)
+		})
+	})
 }
 
 // parseBrokerIDs 解析逗号分隔的 broker ID，并校验范围、空项和重复项。
